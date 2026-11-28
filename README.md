@@ -48,7 +48,7 @@ yq -e '.spec.versions[] | select(.name == "v1alpha2" and .served == true) |
 }
 ```
 
-The registry supplies immutable charts and pinned images; the local chart cache is disposable. Record the resolved chart/version and retain its matching procedure/release evidence with the installation configuration. Resume, operation and recovery use that recorded artifact, never resolve latest again mid-operation. Retain configuration, encrypted history and protected keys independently of the covered failure domain. Before relying on backups, agree data-loss/interruption limits, source retirement, primary/secondary retention, holds, capacity and responsibility for alerts, integrity checks and restore exercises. A schedule is not a recovery objective.
+The registry supplies immutable charts and pinned images; the local chart cache is disposable. Record the resolved chart/version and retain its matching procedure/release evidence with the installation configuration. Resume and operate each deployment or prepared recovery target using its recorded artifact; never resolve latest again mid-operation. Retain configuration, encrypted history and protected keys independently of the covered failure domain. Before relying on backups, agree data-loss/interruption limits, source retirement, primary/secondary retention, holds, capacity and responsibility for alerts, integrity checks and restore exercises. A schedule is not a recovery objective.
 
 ## Configure a new endpoint
 
@@ -544,7 +544,7 @@ Starting condition: independently retained configuration, original primary crede
 
 For a reachable source, [prepare its chart-backed operations](#prepare-chart-backed-operations), stop consumer publication and finish/verify final secondary copies before the endpoint stop. Preserve logs and confirm current-generation drainage. For a lost source, enforce retirement independently, including a returning predecessor; unreachability and DNS changes do not fence it. If retirement cannot be established, do not activate the target.
 
-For a replacement upgrade, resolve latest stable once while the source remains selected, then retain that target for the whole operation. Same-release recovery instead uses the independently retained source chart/version and its matching procedure. Reuse a matching package entry; select an unused key only for a different artifact:
+For a new replacement target, resolve latest stable once while the source remains selected, check its supported input history and retain that target for the whole operation. Reuse a matching package entry; select an unused key only for a different artifact:
 
 ```bash
 export TARGET_PACKAGE=restic-replacement
