@@ -19,7 +19,7 @@ Use the [operator tools](https://github.com/bartlapp/bartl-app/blob/main/docs/op
 
 Start with its version-1 installation record, complete resource references and retained cluster access. Base or the cluster administrator supplies these; do not initialize another record or merely add a version field to an old one. No company tooling, password store or other Bartl service is required.
 
-This procedure selects prerelease **[0.4.0-dev.2](https://github.com/bartlapp/bartl-restic/releases/tag/v0.4.0-dev.2)**, with `ResticApplication` `v1alpha2` and CR-owned `spec.running`. Native versions are rest-server 0.14.0, nginx 1.28.0 and Restic 0.19.1, with immutable runtime image references. Existing 0.3.1 installations use their [version-bound procedure](https://github.com/bartlapp/bartl-restic/blob/v0.3.1/README.md).
+This maintained procedure requires `ResticApplication` `v1alpha2` and CR-owned `spec.running`. It targets rest-server 0.14.0, nginx 1.28.0 and Restic 0.19.1, with immutable runtime image references. New installations resolve the latest stable chart through Helm; use the procedure and release record matching the resolved version, not a default-branch procedure for another API. A stable release providing this interface is a prerequisite for continuing below; do not substitute a prerelease silently.
 
 Use direnv-hooked Bash and the prepared cluster directory. For an external cluster, use the shared [supplied cluster access](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#use-supplied-cluster-access) procedure; no Hetzner machine fields are needed.
 
@@ -29,19 +29,26 @@ Select the prepared cluster directory:
 cd "${WORK_DIR_ROOT:-$HOME/bartl}/acme/acme-installation/clusters/cluster-1"
 ```
 
-Select this prerelease explicitly. An unversioned pull selects the older stable API:
+Resolve latest stable once. The interface check stops before installation configuration or cluster resources change if that release does not support this procedure:
 
 ```bash
 set -euo pipefail
 umask 077
 mkdir -p "$WORK_DIR/packages"
 CHART_STAGE=$(mktemp -d "$WORK_DIR/packages/.restic.XXXXXX")
-helm pull oci://ghcr.io/bartlapp/bartl-restic --version 0.4.0-dev.2 --untar --untardir "$CHART_STAGE"
+helm pull oci://ghcr.io/bartlapp/bartl-restic --untar --untardir "$CHART_STAGE"
 export PACKAGE_VERSION
 PACKAGE_VERSION=$(helm show chart "$CHART_STAGE/bartl-restic" | yq -er '.version')
+printf 'Procedure: https://github.com/bartlapp/bartl-restic/blob/v%s/README.md\nRelease: https://github.com/bartlapp/bartl-restic/releases/tag/v%s\n' "$PACKAGE_VERSION" "$PACKAGE_VERSION"
+yq -e '.spec.versions[] | select(.name == "v1alpha2" and .served == true) |
+  .schema.openAPIV3Schema.properties.spec.properties.running.type == "boolean"' \
+  "$CHART_STAGE/bartl-restic/crds/resticapplications.yaml" >/dev/null || {
+  printf '%s\n' 'Stop: latest stable does not provide the lifecycle interface required by this procedure. Use its matching procedure; stable delivery of the maintained interface is required to continue here.' >&2
+  exit 1
+}
 ```
 
-The registry supplies immutable charts and pinned images; the local chart cache is disposable. Retain configuration, encrypted history and protected keys independently of the covered failure domain. Before relying on backups, agree data-loss/interruption limits, source retirement, primary/secondary retention, holds, capacity and responsibility for alerts, integrity checks and restore exercises. A schedule is not a recovery objective.
+The registry supplies immutable charts and pinned images; the local chart cache is disposable. Record the resolved chart/version and retain its matching procedure/release evidence with the installation configuration. Resume, operation and recovery use that recorded artifact, never resolve latest again mid-operation. Retain configuration, encrypted history and protected keys independently of the covered failure domain. Before relying on backups, agree data-loss/interruption limits, source retirement, primary/secondary retention, holds, capacity and responsibility for alerts, integrity checks and restore exercises. A schedule is not a recovery objective.
 
 ## Configure a new endpoint
 
@@ -435,7 +442,7 @@ Retain new credentials independently before enabling consumers. Native admission
 
 ## Connect an application
 
-Use one declared repository per logical application. The [Keycloak](https://github.com/bartlapp/bartl-keycloak/blob/main/README.md) and [Paperless](https://github.com/bartlapp/bartl-paperless/blob/main/README.md) recipes own their installation, identity setup, capture and reconstruction. Follow the instructions applicable to each selected release.
+Use one declared repository per logical application. The [Keycloak release records](https://github.com/bartlapp/bartl-keycloak/releases) and [Paperless release records](https://github.com/bartlapp/bartl-paperless/releases) identify their installation, identity setup, capture and reconstruction procedures. Read each consumer's recorded package version and follow its matching version-bound README, not a default-branch procedure.
 
 First [prepare chart-backed operations](#prepare-chart-backed-operations) for Restic, then choose the already declared repository and the consumer's actual working directory. Export only scoped files in the layout consumed by those recipes; the destination reader/writer directories must be new:
 
@@ -537,15 +544,22 @@ Starting condition: independently retained configuration, original primary crede
 
 For a reachable source, [prepare its chart-backed operations](#prepare-chart-backed-operations), stop consumer publication and finish/verify final secondary copies before the endpoint stop. Preserve logs and confirm current-generation drainage. For a lost source, enforce retirement independently, including a returning predecessor; unreachability and DNS changes do not fence it. If retirement cannot be established, do not activate the target.
 
-Acquire the selected target artifact while the source remains selected. Reuse a matching package entry; select an unused key only for a different artifact:
+For a replacement upgrade, resolve latest stable once while the source remains selected, then retain that target for the whole operation. Same-release recovery instead uses the independently retained source chart/version and its matching procedure. Reuse a matching package entry; select an unused key only for a different artifact:
 
 ```bash
 export TARGET_PACKAGE=restic-replacement
 mkdir -p "$WORK_DIR/packages"
 TARGET_STAGE=$(mktemp -d "$WORK_DIR/packages/.restic.XXXXXX")
-helm pull oci://ghcr.io/bartlapp/bartl-restic --version 0.4.0-dev.2 --untar --untardir "$TARGET_STAGE"
+helm pull oci://ghcr.io/bartlapp/bartl-restic --untar --untardir "$TARGET_STAGE"
 export TARGET_VERSION
 TARGET_VERSION=$(helm show chart "$TARGET_STAGE/bartl-restic" | yq -er '.version')
+printf 'Target procedure: https://github.com/bartlapp/bartl-restic/blob/v%s/README.md\nTarget release: https://github.com/bartlapp/bartl-restic/releases/tag/v%s\n' "$TARGET_VERSION" "$TARGET_VERSION"
+yq -e '.spec.versions[] | select(.name == "v1alpha2" and .served == true) |
+  .schema.openAPIV3Schema.properties.spec.properties.running.type == "boolean"' \
+  "$TARGET_STAGE/bartl-restic/crds/resticapplications.yaml" >/dev/null || {
+  printf '%s\n' 'Stop: target stable does not provide the required lifecycle interface. Use its matching procedure; do not interrupt the source.' >&2
+  exit 1
+}
 MATCHING_PACKAGE=$(yq -o=json '.packages // {}' "$VALUES" |
   jq -r --arg version "$TARGET_VERSION" '[to_entries[] |
     select(.value.chart == "oci://ghcr.io/bartlapp/bartl-restic" and .value.version == $version) | .key][0] // empty')
