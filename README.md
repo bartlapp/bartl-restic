@@ -895,15 +895,19 @@ Declarations expose HTTPS endpoint flags/hostname, repository URLs and auth/key/
 
 ## Qualification and maintenance
 
-The [0.4.0-dev.2 release record](https://github.com/bartlapp/bartl-restic/releases/tag/v0.4.0-dev.2) owns exact artifact/procedure identities, selected-profile acceptance, evidence reuse and material limits. Qualification covers the standalone README, CR-owned runtime intent, native repository protection and replication, source-independent reconstruction, continued useful backups and retained-state reinstall. The nginx pin preserves the native bytes exercised by the preceding candidate; unchanged worker and lifecycle evidence is explicitly attributed rather than relabelled.
-
-The selected profile is Linux amd64, single-node K3s and RWO storage. Planned source retirement and an independent-host replacement were exercised, not HA, provider-loss activation, production-scale RTO or the coordinated four-service installation. Historical release evidence remains attached to its own versions.
+The [release records](https://github.com/bartlapp/bartl-restic/releases) own exact artifact/procedure identities, exercised behavior, evidence reuse and consequential limits. Use the record matching the selected package; historical evidence does not qualify changed paths.
 
 ### Qualification and test output
 
 Use `go test ./...`, `node tests/chart.mjs` and `node --test tests/artifacts.test.mjs` for offline checks. Put native Restic 0.19.1 on PATH for `TestIdleLifecycleAddsFirstNativeRepository`; without it that case skips.
 
-For manual qualification of a retained candidate archive before stable publication, supply its absolute path as `BARTL_RESTIC_CHART`. At **Prerequisites and release**, replace only the latest-stable download block with:
+For manual qualification of a retained candidate archive before publication, supply its absolute path as `BARTL_RESTIC_CHART` and compare its SHA-256 with the independently retained checksum:
+
+```bash
+openssl dgst -sha256 "$BARTL_RESTIC_CHART"
+```
+
+Stop on mismatch. At **Prerequisites and release**, replace only the chart-acquisition block with:
 
 ```bash
 mkdir -p "$WORK_DIR/packages"
@@ -913,7 +917,7 @@ export PACKAGE_VERSION
 PACKAGE_VERSION=$(helm show chart "$CHART_STAGE/bartl-restic" | yq -er '.version')
 ```
 
-Continue at **Configure a new endpoint** with the selected qualification identity and isolated TLS inputs. This exercises the ordinary operator interface with exact candidate bytes, not the public download path. Keep this distinction in the release record; public acquisition and acceptance follow stable publication.
+Continue at **Configure a new endpoint** with the selected qualification identity and isolated TLS inputs. This exercises the ordinary operator interface with exact candidate bytes, not the public download path. Keep this distinction in the release record; verify public acquisition separately after publication.
 
 For replacement qualification with the same retained archive, run the target-acquisition block with its `helm pull` command replaced by:
 
@@ -957,7 +961,7 @@ Publish immutable public OCI packages under `ghcr.io/bartlapp`, independently of
 3. Set chart version and pin the retained image manifest digest. Stage `chart/` with root LICENSE/NOTICE, then package once. Retain the chart archive and checksum.
 4. Publish those retained bytes with digest preservation and isolated temporary credentials. Do not rebuild/repackage between qualification and publication.
 5. With empty registry credentials, acquire chart/image, verify identities and smoke-install on an authorized disposable Hetzner cluster. Check current-generation admission, authenticated backup/restore, stop/start and actual runtime image IDs.
-6. Record artifacts, concise evidence, limits and cleanup/budget outcome in the release/integration record. Use the permitted integration workflow without squashing, retain raw output externally and remove disposable infrastructure.
+6. Record artifacts, concise evidence, limits and cleanup/budget outcome in the release/integration record. Use the permitted integration workflow, preserve independently referenced evidence versions, retain raw output externally and remove disposable infrastructure.
 
 Original code/configuration use [Apache-2.0](LICENSE); documentation uses CC-BY-4.0 as stated in [NOTICE](NOTICE). Upstream components retain their own terms.
 
