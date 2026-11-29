@@ -174,6 +174,8 @@ try {
   evidence.environment.restic = restic('reader', 'version').stdout.trim();
   let pod = await endpoint(); await addProbe(pod);
   evidence.environment.endpointImages.push(...pod.spec.containers.map(container => ({ endpoint: 'primary', name: container.name, image: container.image })));
+  evidence.environment.endpointImageIDs = [...(pod.status.initContainerStatuses || []), ...(pod.status.containerStatuses || [])]
+    .map(container => ({ name: container.name, image: container.image, imageID: container.imageID, containerID: container.containerID }));
   for (const [label, path, expected] of [
     ['named application', appPath, '200'], ['named PVC', pvcPath, '200'],
     ['Secret read', `/api/v1/namespaces/${namespace}/secrets/primary-key`, '403'],
