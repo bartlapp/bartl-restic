@@ -942,6 +942,8 @@ Before stopping or removing the endpoint, let every maintenance command finish, 
 
 Do not leave previously submitted maintenance Jobs queued or running: finish them, or delete those Jobs and confirm their Pods have ended before switching to this procedure. Endpoint stop alone does not prevent queued work from running after restart. Once foreground maintenance has exited, there is no scheduled invocation to revive on endpoint re-entry.
 
+If a remaining lock blocks inspection, first establish that its holder has ended and exclude other users. Only then run native `restic unlock` to remove stale locks before inspecting inventory. A lock is not executable work; never disable locking or remove a lock merely because the endpoint was unavailable.
+
 Inspect diagnostics before retrying. Native `forget --prune` removes the snapshot before pruning; an interrupted command may therefore have completed deletion without completing prune. Re-enter the same maintenance context after confirming the previous process has ended, then use `restic list snapshots` to establish the selected full ID's presence. If it remains, inspect the result before explicitly retrying that authorized `forget --prune`. If it is absent, finish the same authorized cleanup directly:
 
 ```bash
@@ -949,7 +951,7 @@ restic prune
 restic check
 ```
 
-Replaying `forget --prune` for an already absent snapshot does not run prune. Ordinary native prune preserves repository usability when interrupted; it does not roll back an authorized snapshot deletion. A remaining lock is not executable work and is not permission for blind unlock: establish its holder has ended and exclude other users before any native stale-lock recovery. Never disable locking or use unsafe no-space recovery as an automatic retry. See [upstream deletion/interruption semantics](https://github.com/restic/restic/blob/v0.19.1/doc/060_forget.rst) and [signal handling](https://github.com/restic/restic/blob/v0.19.1/cmd/restic/cleanup.go).
+Replaying `forget --prune` for an already absent snapshot does not run prune. Ordinary native prune preserves repository usability when interrupted; it does not roll back an authorized snapshot deletion. Never use unsafe no-space recovery as an automatic retry. See [upstream deletion/interruption semantics](https://github.com/restic/restic/blob/v0.19.1/doc/060_forget.rst) and [signal handling](https://github.com/restic/restic/blob/v0.19.1/cmd/restic/cleanup.go).
 
 After maintenance and inspection are complete, leave this dedicated shell context rather than reusing its admin environment for verification or application work.
 
