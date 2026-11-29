@@ -891,9 +891,25 @@ REPOSITORY_URL=$(yq -er '.backup.providers[strenv(INSTANCE)].repositories[strenv
   "$INSTALL_DIR/restic-connections.yaml")
 ```
 
+If the earlier procedure submitted detached maintenance Jobs, finish them or cancel each recorded invocation before switching. Inspect names and commands; do not delete unrelated capture/copy Jobs. On the workstation, for each selected old maintenance Job:
+
+```bash
+kubectl --context "$KUBE_CONTEXT" -n "$NS" get jobs
+MAINTENANCE_JOB=REPLACE_WITH_RECORDED_JOB_NAME
+kubectl --context "$KUBE_CONTEXT" -n "$NS" get job "$MAINTENANCE_JOB" -o yaml
+kubectl --context "$KUBE_CONTEXT" -n "$NS" delete job "$MAINTENANCE_JOB" \
+  --cascade=foreground --wait=true --timeout=5m
+kubectl --context "$KUBE_CONTEXT" -n "$NS" get pods \
+  -l "batch.kubernetes.io/job-name=$MAINTENANCE_JOB" -o json |
+  jq -e '.items | length == 0'
+```
+
+Require confirmed termination, not merely API deletion on an unreachable worker. Endpoint stop alone leaves queued Jobs executable after restart. Do not proceed while an old invocation's execution is unresolved.
+
 On the maintenance host, use that resolved `REPOSITORY_URL` and supply the protected input directory and a working directory on storage with the required capacity. These paths are on that host, not implicitly on the workstation. Keep tracing off and stop at a failed command:
 
 ```bash
+set -euo pipefail
 export MAINTENANCE_INPUTS=/protected/records-maintenance
 export MAINTENANCE_WORK=/working/records-maintenance
 umask 077
@@ -940,7 +956,7 @@ Require successful native forget/prune, the selected ID absent, the intended ret
 
 Before stopping or removing the endpoint, let every maintenance command finish, or interrupt it with Ctrl-C and wait for the native process to exit. SIGINT/SIGTERM cancel native work, but lock cleanup can still retry against an unavailable endpoint. Endpoint loss, a client timeout or a lost SSH session is not proof that execution ended. If the original terminal is unavailable, identify the exact process on its executor, signal it there and confirm it has terminated before proceeding; an unreachable executor leaves this unresolved.
 
-Do not leave previously submitted maintenance Jobs queued or running: finish them, or delete those Jobs and confirm their Pods have ended before switching to this procedure. Endpoint stop alone does not prevent queued work from running after restart. Once foreground maintenance has exited, there is no scheduled invocation to revive on endpoint re-entry.
+Once foreground maintenance has exited and earlier detached Jobs have been removed as above, there is no scheduled invocation to revive on endpoint re-entry.
 
 If a remaining lock blocks inspection, first establish that its holder has ended and exclude other users. Only then run native `restic unlock` to remove stale locks before inspecting inventory. A lock is not executable work; never disable locking or remove a lock merely because the endpoint was unavailable.
 
