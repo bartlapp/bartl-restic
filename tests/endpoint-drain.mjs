@@ -1,4 +1,6 @@
 // Uses the existing observation fixture and its external artifact helpers only.
+import { spawn } from 'node:child_process';
+
 export async function qualifyDrain({ k, get, shell, assert, until, namespace, name = 'primary', host }) {
   const quote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
   const application = `${name}-restic`;
@@ -36,6 +38,25 @@ for table in /proc/net/tcp /proc/net/tcp6; do
     case "$local" in *:20FB) if test "$state" = 01; then printf 'accepted=%s remote=%s\\n' "$socket" "$remote"; fi;; esac
   done < "$table"
 done`, { record: false, allowFailure: true });
+  // Retain actual PID-1 termination before Kubernetes removes the drained Pod.
+  const terminations = new Map();
+  let watchBuffer = '', watchError = '';
+  const watch = spawn('kubectl', ['--namespace', namespace, 'get', 'pod', pod.metadata.name, '--watch',
+    '--output=jsonpath={.status.containerStatuses}{"\\n"}']);
+  watch.on('error', error => { watchError = error.message; });
+  watch.stderr.on('data', chunk => { watchError += chunk; });
+  watch.stdout.on('data', chunk => {
+    watchBuffer += chunk;
+    let newline;
+    while ((newline = watchBuffer.indexOf('\n')) >= 0) {
+      const line = watchBuffer.slice(0, newline); watchBuffer = watchBuffer.slice(newline + 1);
+      if (!line.trim()) continue;
+      try {
+        for (const status of JSON.parse(line)) if (status.state?.terminated) terminations.set(status.name, status.state.terminated);
+      } catch (error) { watchError = error.message; }
+    }
+  });
+  try {
     shell(client, 'curl', `mkdir -p ${quote(directory)}; (
       set +e
       ${curl} --fail --limit-rate ${rate} --max-time 25 --output ${quote(`${directory}/pack`)} --write-out '%{http_code}\\n' ${quote(url)} > ${quote(`${directory}/http`)} 2> ${quote(`${directory}/stderr`)}
@@ -56,7 +77,7 @@ done`, { record: false, allowFailure: true });
       const object = get('resticapplication', application, { record: false });
       const service = get('service', application, { record: false });
       return object.status?.state === 'Stopping' && object.status.observedGeneration === object.metadata.generation &&
-        service.spec.selector?.['app.kubernetes.io/name'] === `stopped-${object.metadata.uid}` ? object : null;
+        service.spec.selector?.['restic.bartl.sh/application'] === `stopped-${object.metadata.uid}` ? object : null;
     }, 10000);
     assert('current-generation Stopped is not claimed during an incomplete transfer',
       clientState().pending === '1' && !stopping.status.conditions?.some(condition =>
@@ -74,7 +95,7 @@ done`, { record: false, allowFailure: true });
     }, 10000);
     assert('controller withdraws Service access and endpoint replica intent before drainage completes',
       get('deployment', application, { record: false }).spec.replicas === 0 &&
-      get('service', application, { record: false }).spec.selector?.['app.kubernetes.io/name'] === `stopped-${stopping.metadata.uid}`,
+      get('service', application, { record: false }).spec.selector?.['restic.bartl.sh/application'] === `stopped-${stopping.metadata.uid}`,
       { podIP: ip, bytesAtRefusal: Number(refused.transfer.bytes) });
     const completed = await until('admitted native pack download finishes without truncation', () => {
       const transfer = clientState();
@@ -84,18 +105,27 @@ done`, { record: false, allowFailure: true });
     assert('in-flight native pack completes byte-correctly before graceful fallback', completed.exit === '0' && completed.http === '200' &&
       completed.sha256 === pack.name && Number(completed.bytes) === pack.size && elapsed < 19000,
       { pack: pack.name, sha256: completed.sha256, bytes: Number(completed.bytes), elapsedMs: elapsed });
-  const stopped = await until('drain fixture reaches current-generation Stopped', () => {
-    const object = get('resticapplication', application, { record: false });
-    return object.spec.running === false && object.status?.state === 'Stopped' && object.status.observedGeneration === object.metadata.generation &&
-      object.status.conditions?.some(condition => condition.type === 'Stopped' && condition.status === 'True' &&
-        condition.observedGeneration === object.metadata.generation) ? object : null;
-  }, 180000);
-  const deployment = get('deployment', application, { record: false });
-  const replicasets = get('replicasets', null, { record: false }).items.filter(object =>
-    object.metadata.ownerReferences?.some(owner => owner.uid === deployment.metadata.uid));
-  assert('controller acknowledges fully drained endpoint while durable stopped intent remains false',
-    stopped.spec.running === false && deployment.spec.replicas === 0 && (deployment.status?.replicas || 0) === 0 &&
-    replicasets.every(object => object.spec.replicas === 0 && (object.status?.replicas || 0) === 0) &&
-    !get('pods', null, { record: false }).items.some(object => object.metadata.labels?.['app.kubernetes.io/name'] === application),
-    { generation: stopped.metadata.generation });
+    const stopped = await until('drain fixture reaches current-generation Stopped', () => {
+      const object = get('resticapplication', application, { record: false });
+      return object.spec.running === false && object.status?.state === 'Stopped' && object.status.observedGeneration === object.metadata.generation &&
+        object.status.conditions?.some(condition => condition.type === 'Stopped' && condition.status === 'True' &&
+          condition.observedGeneration === object.metadata.generation) ? object : null;
+    }, 180000);
+    await until('actual worker PID 1 termination retained from native Pod watch', () => terminations.has('https'), 5000);
+    const termination = terminations.get('https');
+    const exitAfterStopMs = Date.parse(termination.finishedAt) - stoppedAt;
+    assert('actual worker handles image stop signal without Go fatal exit or forced kill', termination.exitCode === 1 &&
+      !termination.signal && exitAfterStopMs >= -1000 && exitAfterStopMs < 21000,
+      { termination, exitAfterStopMs, watchError, nativeContainerTerminations: Object.fromEntries(terminations) });
+    const deployment = get('deployment', application, { record: false });
+    const replicasets = get('replicasets', null, { record: false }).items.filter(object =>
+      object.metadata.ownerReferences?.some(owner => owner.uid === deployment.metadata.uid));
+    assert('controller acknowledges fully drained endpoint while durable stopped intent remains false',
+      stopped.spec.running === false && deployment.spec.replicas === 0 && (deployment.status?.replicas || 0) === 0 &&
+      replicasets.every(object => object.spec.replicas === 0 && (object.status?.replicas || 0) === 0) &&
+      !get('pods', null, { record: false }).items.some(object => object.metadata.labels?.['app.kubernetes.io/name'] === application),
+      { generation: stopped.metadata.generation });
+  } finally {
+    watch.kill();
+  }
 }

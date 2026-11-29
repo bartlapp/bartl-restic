@@ -22,15 +22,18 @@ func main() {
 	flags := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
 	path := flags.String("config", "/config/config.json", "mounted operation configuration")
 	flags.Parse(os.Args[2:])
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer cancel()
 	if os.Args[1] == "serve" {
+		// The nginx image sends its configured STOPSIGNAL to this PID 1.
+		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGQUIT)
+		defer cancel()
 		if err := native.Serve(ctx); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 		return
 	}
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer cancel()
 	result, err := native.Run(ctx, os.Args[1], *path)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
