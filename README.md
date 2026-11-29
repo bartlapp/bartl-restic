@@ -397,6 +397,44 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get resticapplication/backup-restic -
 
 The controller observes and checks retained repositories again. Ordinary process/controller restart while running uses retained state without reinitializing it or consulting recovery sources.
 
+## Apply static configuration and restart the controller
+
+### Reapply the selected package while stopped
+
+Use this for deliberate static configuration changes to the same recorded package, not a release upgrade. First [stop the endpoint](#stop-and-start) and confirm drainage, then [prepare chart-backed operations](#prepare-chart-backed-operations). Edit only the intended static settings in the retained installation record, or leave it unchanged to reapply them. Do not recreate the application or set `running` through Helm.
+
+```bash
+helm upgrade "$RELEASE" "$CHART" --kube-context "$KUBE_CONTEXT" -n "$NS" --reset-values -f "$VALUES" \
+  --set-string deployment="$DEPLOYMENT" --wait=legacy --timeout=5m
+kubectl --context "$KUBE_CONTEXT" -n "$NS" wait resticapplication/backup-restic --for=condition=Stopped --timeout=30m
+kubectl --context "$KUBE_CONTEXT" -n "$NS" get resticapplication/backup-restic -o json | \
+  jq -e '.spec.running == false and
+    (.metadata.generation as $g | .status.observedGeneration == $g and
+      any(.status.conditions[]; .type == "Stopped" and .status == "True" and .observedGeneration == $g))'
+kubectl --context "$KUBE_CONTEXT" -n "$NS" get pods,jobs,cronjobs
+```
+
+Require no active endpoint, lifecycle or copy Pods. Static reapplication does not authorize starting the endpoint.
+
+### Restart only the controller
+
+First [load retained context](#load-retained-context). No chart is needed. Keep other intent writers excluded; the controller restart must preserve the observed running or stopped selection:
+
+```bash
+CONDITION=$(kubectl --context "$KUBE_CONTEXT" -n "$NS" get resticapplication/backup-restic -o json |
+  jq -er 'if .spec.running then "Ready" else "Stopped" end')
+kubectl --context "$KUBE_CONTEXT" -n "$NS" rollout restart deployment/backup-restic-controller
+kubectl --context "$KUBE_CONTEXT" -n "$NS" rollout status deployment/backup-restic-controller --timeout=5m
+kubectl --context "$KUBE_CONTEXT" -n "$NS" wait resticapplication/backup-restic --for="condition=$CONDITION" --timeout=30m
+kubectl --context "$KUBE_CONTEXT" -n "$NS" get resticapplication/backup-restic -o json | \
+  jq -e --arg CONDITION "$CONDITION" '.spec.running == ($CONDITION == "Ready") and
+    (.metadata.generation as $g | .status.observedGeneration == $g and
+      any(.status.conditions[]; .type == $CONDITION and .status == "True" and .observedGeneration == $g))'
+kubectl --context "$KUBE_CONTEXT" -n "$NS" get pods,jobs,cronjobs
+```
+
+A stopped endpoint must still have no active endpoint, lifecycle or copy Pods. To resume it, use the ordinary [start block](#stop-and-start), then repeat [repository access verification](#verify-repository-access-from-a-client).
+
 ## Add a repository
 
 Starting condition: a healthy endpoint with [chart-backed operations prepared](#prepare-chart-backed-operations), no admitted work that must finish uninterrupted, and an unused repository name. Do not remove existing declarations: undeclared local history refuses re-admission, even for an otherwise idle endpoint.
