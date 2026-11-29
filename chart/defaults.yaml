@@ -1,4 +1,4 @@
-image: ghcr.io/bartlapp/bartl-restic-controller@sha256:ce7124773ade932ef670fa8195b1e6b5d7b78e10b11a7964de7c9d83e6434d6f
+image: ghcr.io/bartlapp/bartl-restic-controller@sha256:b5965f421177d05ad0cdaaa2914697a832beeca9a0ebb457a8c67a18ead112b9
 existingClaim: repository
 tlsSecret: repository-tls
 tls:
