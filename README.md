@@ -397,6 +397,12 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get resticapplication/backup-restic -
 
 The controller observes and checks retained repositories again. Ordinary process/controller restart while running uses retained state without reinitializing it or consulting recovery sources.
 
+### Established-serving withdrawal: proposed simplification
+
+Current [serving admission](internal/native/serve.go) starts a [continuous monitor](internal/native/admission.go) in addition to the controller's stop/drain path. With the controller unavailable but API access working, the monitor can stop nginx after PVC ownership is revoked. The [observation exercise](tests/observation.mjs) requires that extra behavior; it is not the ordinary stop interface above.
+
+The proposed boundary is controller-owned withdrawal of established serving, retaining positive admission of every new HTTPS process, native-operation safeguards, graceful nginx termination and confirmed drainage before `Stopped`. Removing continuous serving monitoring would remove controller-independent annotation-based revocation, so this is an operating-contract decision, not behavior-neutral cleanup. No removal is implemented or approved by this note. Before accepting that change, exercise stop during an active transfer, continued established service during API outage, refused fresh startup without admission, and controller recovery completing a pending stop. Independent retirement remains necessary when drainage cannot be confirmed.
+
 ## Apply static configuration and restart the controller
 
 ### Reapply the selected package while stopped
