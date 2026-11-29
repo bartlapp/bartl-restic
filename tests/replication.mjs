@@ -183,7 +183,7 @@ try {
     const args = [name, chart, '--namespace', namespace, '-f', valuesFile];
     writeFileSync(join(directory, `${name}-rendered.yaml`), command('helm', ['template', ...args]).stdout);
     precreateApplication({command, chart, release: name, namespace, valuesFile});
-    command('helm', ['upgrade', '--install', ...args, '--wait=legacy', '--timeout', '5m'], { timeout: 330000 });
+    command('helm', ['upgrade', '--install', ...args, '--server-side=false', '--reset-values', '--wait=legacy', '--timeout', '5m'], { timeout: 330000 });
     await applicationState(name, 'Ready');
     const deployed = JSON.parse(kubectl(['get', 'deployment', endpoints[name].deployment, '-o', 'json']).stdout);
     evidence.environment.endpointImages.push(...deployed.spec.template.spec.containers.map(({ name: container, image }) => ({ endpoint: name, name: container, image })));
@@ -197,7 +197,7 @@ try {
   assert('separate repository identities and shared chunker parameters', configs.primary.id !== configs.secondary.id && configs.primary.chunker_polynomial === configs.secondary.chunker_polynomial, { configs });
   installationValues.primary.replication = [{ name: 'alpha', repository: 'alpha', sourceCredentialsSecret: 'source-key', destination: { host: endpoints.secondary.host, repository: 'alpha', credentialsSecret: 'secondary-writer' }, schedule: '* * * * *' }];
   writeFileSync(join(directory, 'primary-values.json'), JSON.stringify({ installation: namespace, services: { restic: installationValues.primary } }, null, 2) + '\n');
-  command('helm', ['upgrade', 'primary', chart, '--namespace', namespace, '-f', join(directory, 'primary-values.json')]);
+  command('helm', ['upgrade', 'primary', chart, '--namespace', namespace, '-f', join(directory, 'primary-values.json'), '--server-side=false', '--reset-values']);
   await applicationState('primary', 'Ready');
   cronUID = JSON.parse(kubectl(['get', 'cronjob', cronName, '-o', 'json']).stdout).metadata.uid;
   exec('primary-client', 'mkdir /fixture; dd if=/dev/urandom of=/fixture/payload bs=1048576 count=16; sha256sum /fixture/payload');

@@ -76,7 +76,7 @@ async function nativeLocksReleased(phase) {
 async function stoppedRestart(name) {
   const retained = app(name);
   command('helm', ['upgrade', name, process.env.BARTL_RESTIC_CHART || join(root, 'chart'), '--namespace', namespace,
-    '-f', join(privateDir, `${name}-values.json`), '--wait=legacy', '--timeout', '5m'], {timeout: 330000});
+    '-f', join(privateDir, `${name}-values.json`), '--server-side=false', '--reset-values', '--wait=legacy', '--timeout', '5m'], {timeout: 330000});
   await state(name, 'Stopped');
   assert(`${name} same-release static reapplication preserves stopped CR intent`,
     app(name).metadata.uid === retained.metadata.uid && app(name).spec.running === false);
@@ -113,7 +113,7 @@ function install(name, values) {
   const path = join(privateDir, `${name}-values.json`);
   writeFileSync(path, JSON.stringify({ installation: namespace, services: { restic: values } }), { mode: 0o600 });
   precreateApplication({command, chart: process.env.BARTL_RESTIC_CHART || join(root, 'chart'), release: name, namespace, valuesFile: path});
-  command('helm', ['upgrade', '--install', name, process.env.BARTL_RESTIC_CHART || join(root, 'chart'), '--namespace', namespace, '-f', path, '--wait=legacy', '--timeout', '5m'], { timeout: 330000 });
+  command('helm', ['upgrade', '--install', name, process.env.BARTL_RESTIC_CHART || join(root, 'chart'), '--namespace', namespace, '-f', path, '--server-side=false', '--reset-values', '--wait=legacy', '--timeout', '5m'], { timeout: 330000 });
 }
 const baseValues = (name, recovery) => ({ image, hostname: host(name), ingress: { enabled: false }, tls: { managed: false },
   existingClaim: `${name}-data`, tlsSecret: `${name}-tls`, repositories: ['alpha', 'beta'].map(repository => ({

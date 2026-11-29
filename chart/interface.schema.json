@@ -117,59 +117,6 @@
             }
           }
         },
-        "maintenance": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "enabled": {
-              "type": "boolean"
-            },
-            "name": {
-              "type": "string",
-              "pattern": "^[a-z0-9][a-z0-9-]{0,39}$"
-            },
-            "repository": {
-              "type": "string"
-            },
-            "action": {
-              "type": "string",
-              "enum": [
-                "check",
-                "forget-prune"
-              ]
-            },
-            "snapshot": {
-              "type": "string"
-            },
-            "host": {
-              "type": "string",
-              "pattern": "^([a-zA-Z0-9][a-zA-Z0-9.-]*[a-zA-Z0-9]|[a-zA-Z0-9])?$"
-            },
-            "credentialsSecret": {
-              "type": "string"
-            }
-          },
-          "allOf": [
-            {
-              "if": {"required": ["enabled"], "properties": {"enabled": {"const": true}}},
-              "then": {
-                "required": ["repository", "host", "credentialsSecret"],
-                "properties": {
-                  "repository": {"minLength": 1},
-                  "host": {"minLength": 1},
-                  "credentialsSecret": {"minLength": 1}
-                }
-              }
-            },
-            {
-              "if": {"required": ["action"], "properties": {"action": {"const": "forget-prune"}}},
-              "then": {
-                "required": ["snapshot"],
-                "properties": {"snapshot": {"pattern": "^[a-f0-9]{64}$"}}
-              }
-            }
-          ]
-        },
         "release": {
           "type": "string",
           "minLength": 1

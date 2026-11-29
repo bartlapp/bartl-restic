@@ -101,22 +101,6 @@ const valuesFile = join(directory, 'values.json');
 writeFileSync(valuesFile, JSON.stringify(values, null, 2));
 const chart = process.env.BARTL_RESTIC_CHART || join(root, 'chart');
 const render = (extra = []) => command('helm', ['template', release, chart, '--namespace', namespace, '-f', valuesFile, ...extra]).stdout;
-function maintenance(name, action = 'check', snapshot) {
-  const args = ['--show-only', 'templates/maintenance.yaml', '--set', 'services.restic.maintenance.enabled=true', '--set', `services.restic.maintenance.name=${name}`,
-    '--set', 'services.restic.maintenance.repository=alpha', '--set', `services.restic.maintenance.action=${action}`, '--set', `services.restic.maintenance.host=${host}`,
-    '--set', 'services.restic.maintenance.credentialsSecret=alpha-admin'];
-  if (snapshot) args.push('--set-string', `services.restic.maintenance.snapshot=${snapshot}`);
-  kubectl(['apply', '-f', '-'], { input: render(args) });
-  return `${endpoint}-${name}`;
-}
-async function jobResult(name, expected) {
-  const job = await until(`Job ${name} terminal state`, () => {
-    const object = JSON.parse(kubectl(['get', 'job', name, '-o', 'json'], { record: false }).stdout);
-    return object.status?.succeeded || object.status?.failed ? object : null;
-  }, 600000);
-  const logs = kubectl(['logs', `job/${name}`]).stdout;
-  assert(`maintenance ${name}: ${expected}`, expected === 'complete' ? job.status.succeeded === 1 : job.status.failed === 1 && /lock|locked/i.test(logs), { logs: bounded(logs) });
-}
 async function waitLock(exclusive) {
   return until(`${exclusive ? 'exclusive check' : 'reader restore'} native lock`, () => {
     // `list locks` intentionally does not acquire a lock; `cat lock` would,
@@ -172,7 +156,7 @@ try {
   evidence.pvcUID = JSON.parse(kubectl(['get', 'pvc', 'repositories', '-o', 'json']).stdout).metadata.uid;
   const rendered = render(); writeFileSync(join(directory, 'endpoint-rendered.yaml'), rendered);
   precreateApplication({command, chart, release, namespace, valuesFile});
-  command('helm', ['upgrade', '--install', release, chart, '--namespace', namespace, '-f', valuesFile, '--wait=legacy', '--timeout', '5m'], { timeout: 330000 });
+  command('helm', ['upgrade', '--install', release, chart, '--namespace', namespace, '-f', valuesFile, '--server-side=false', '--reset-values', '--wait=legacy', '--timeout', '5m'], { timeout: 330000 });
   await applicationState('Ready');
   const deployed = JSON.parse(kubectl(['get', 'deployment', endpoint, '-o', 'json']).stdout);
   evidence.images.endpoint = deployed.spec.template.spec.containers.map(({ name, image }) => ({ name, image }));
@@ -222,7 +206,9 @@ try {
   // Force a real shared-lock interval without synthetic locks or --no-lock.
   exec('restic', `${resticScript('reader', `--limit-download 64 restore ${evidence.snapshotID} --target /held-restore --no-cache`)} >/tmp/held.log 2>&1 & echo $! >/tmp/held.pid`);
   await waitLock(false);
-  await jobResult(maintenance('blocked-by-reader'), 'locked');
+  const blockedCheck = restic('admin', 'check --read-data', { allowFailure: true });
+  assert('foreground check refuses the reader lock', blockedCheck.status === 11 && /lock|locked/i.test(blockedCheck.stderr),
+    { exit: blockedCheck.status, stderr: bounded(blockedCheck.stderr) });
   await stopHeld();
   exec('restic', `${resticScript('admin', '--limit-download 64 check --read-data --no-cache')} >/tmp/held.log 2>&1 & echo $! >/tmp/held.pid`);
   await waitLock(true);
@@ -231,16 +217,16 @@ try {
     assert(`${role} rejects exclusive maintenance lock`, result.status === 11 && /lock/i.test(result.stderr), { exit: result.status, stderr: bounded(result.stderr) });
   }
   await stopHeld();
-  await jobResult(maintenance('full-check'), 'complete');
+  restic('admin', 'check --read-data');
   exec('restic', "printf 'disposable selected point\\n' > /fixture/marker");
   restic('writer', 'backup /fixture --host kubernetes-proof --tag disposable');
   const disposable = snapshots().find(point => point.tags?.includes('disposable'))?.id;
   assert('distinct disposable full point selected', /^[a-f0-9]{64}$/.test(disposable || '') && disposable !== evidence.snapshotID, { snapshot: disposable });
-  await jobResult(maintenance('selected-forget', 'forget-prune', disposable), 'complete');
+  restic('admin', `forget --prune ${disposable}`);
   const remaining = snapshots().map(point => point.id);
   assert('forget-prune removes only selected recovery point', !remaining.includes(disposable) && remaining.includes(evidence.snapshotID), { remaining });
   kubectl(['delete', 'deployment', endpoint, '--wait=true']);
-  command('helm', ['upgrade', release, chart, '--namespace', namespace, '-f', valuesFile, '--wait=legacy', '--timeout', '5m'], { timeout: 330000 });
+  command('helm', ['upgrade', release, chart, '--namespace', namespace, '-f', valuesFile, '--server-side=false', '--reset-values', '--wait=legacy', '--timeout', '5m'], { timeout: 330000 });
   await applicationState('Ready');
   kubectl(['rollout', 'status', `deployment/${endpoint}`, '--timeout=5m'], { timeout: 330000 });
   await waitHTTPS('Deployment replacement');
@@ -257,7 +243,7 @@ try {
   const damagedValues = { ...values, services: { restic: { ...service,
     repositories: [...service.repositories, { name: 'damaged', authSecret: 'alpha-auth', passwordSecret: 'repository-key' }] } } };
   const damagedFile = join(directory, 'damaged-values.json'); writeFileSync(damagedFile, JSON.stringify(damagedValues));
-  command('helm', ['upgrade', release, chart, '--namespace', namespace, '-f', damagedFile]);
+  command('helm', ['upgrade', release, chart, '--namespace', namespace, '-f', damagedFile, '--server-side=false', '--reset-values']);
   kubectl(['patch', 'resticapplication', endpoint, '--type=merge', '-p', '{"spec":{"running":true}}']);
   const failed = await applicationState('Failed');
   assert('damaged repository fails visibly without implicit initialization', failed.status.state === 'Failed');

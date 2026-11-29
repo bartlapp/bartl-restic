@@ -92,7 +92,7 @@ function install() {
   const valuesFile = join(privateDir, 'values.json');
   precreateApplication({command, chart, release, namespace, valuesFile});
   command('helm', ['install', release, chart, '--namespace', namespace,
-    '-f', valuesFile, '--wait=legacy', '--timeout', '5m'], { timeout: 330000 });
+    '-f', valuesFile, '--server-side=false', '--wait=legacy', '--timeout', '5m'], { timeout: 330000 });
 }
 const ready = pod => pod.status.phase === 'Running' && !pod.metadata.deletionTimestamp &&
   pod.status.conditions?.some(condition => condition.type === 'Ready' && condition.status === 'True');
@@ -135,7 +135,7 @@ async function contender(round, originalUID) {
   const name = `${competingRelease}-restic`;
   precreateApplication({command, chart, release: competingRelease, namespace, valuesFile: join(privateDir, 'values.json')});
   command('helm', ['upgrade', '--install', competingRelease, chart, '--namespace', namespace,
-    '-f', join(privateDir, 'values.json'), '--wait=legacy', '--timeout', '5m'], { timeout: 330000 });
+    '-f', join(privateDir, 'values.json'), '--server-side=false', '--reset-values', '--wait=legacy', '--timeout', '5m'], { timeout: 330000 });
   const rejected = await until(`${round}: contender ownership refusal`, () => {
     const object = get('resticapplication', name);
     return object.status?.state === 'Failed' && object.status.observedGeneration === object.metadata.generation ? object : null;

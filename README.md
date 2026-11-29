@@ -15,7 +15,7 @@ New endpoint: follow the recipe below. Existing endpoint: [resume access](#resum
 
 ## Prerequisites and release
 
-Use the [operator tools](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#check-the-workstation). Repository acceptance and manual file recovery need native Restic 0.19.1 and jq on an operator-controlled verification/recovery host, not necessarily the workstation. That host needs HTTPS access, scoped repository inputs, a validating CA bundle and writable working/cache directories. Supply an amd64 Kubernetes cluster, registry egress, enforced NetworkPolicy and ReadWriteOnce storage with POSIX permissions, locking, atomic rename and fsync. Allocate repository, copy and reconstruction headroom. The default route needs Traefik's IngressRouteTCP CRD and websecure entrypoint, cert-manager, public ports 80/443 and authorized DNS. [Base](https://github.com/bartlapp/base-k3s/blob/main/README.md) supplies this single-node profile; an equivalent external cluster is sufficient.
+Use the [operator tools](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#check-the-workstation). Repository acceptance, manual file recovery and native maintenance need Restic 0.19.1 and jq on an operator-controlled host, not necessarily the workstation. That host needs HTTPS access, operation-scoped repository inputs, a validating CA bundle and writable working/cache directories. Keep verification/recovery reader and writer contexts separate from the trusted [maintenance context](#native-maintenance), which uses existing repository-admin authority and requires capacity for the selected repository. Supply an amd64 Kubernetes cluster, registry egress, enforced NetworkPolicy and ReadWriteOnce storage with POSIX permissions, locking, atomic rename and fsync. Allocate repository, copy and reconstruction headroom. The default route needs Traefik's IngressRouteTCP CRD and websecure entrypoint, cert-manager, public ports 80/443 and authorized DNS. [Base](https://github.com/bartlapp/base-k3s/blob/main/README.md) supplies this single-node profile; an equivalent external cluster is sufficient.
 
 Start with its version-1 installation record, complete resource references and retained cluster access. Base or the cluster administrator supplies these; do not initialize another record or merely add a version field to an old one. No company tooling, password store or other Bartl service is required.
 
@@ -234,12 +234,14 @@ helm template "$RELEASE" "$CHART" --namespace "$NS" -f "$VALUES" \
 
 `kubectl create` rejects occupied targets; do not substitute apply. Inspect CRD semantics, not just its version name. Lookup errors stop this procedure rather than implying absence. Helm's ownership metadata allows the static release to manage this CR without owning `running`.
 
+Helm uses client-side updates for static configuration. Changed values and removals are patched against the previous release manifest; live `running` remains absent from both manifests. Release membership is not Kubernetes field ownership. Direct configuration edits remain supported and need explicit restoration; unchanged Helm values do not repair arbitrary drift. For an existing SSA release, first follow the shared [same-version transition procedure](https://github.com/bartlapp/bartl-app/blob/main/docs/how-to-bartlize.md#change-an-existing-ssa-release-to-client-side-updates) with `APPLICATION=resticapplication/backup-restic`.
+
 ### Install static configuration
 
 Install without resetting the precreated intent:
 
 ```bash
-helm install "$RELEASE" "$CHART" --kube-context "$KUBE_CONTEXT" -n "$NS" -f "$VALUES" \
+helm install "$RELEASE" "$CHART" --server-side=false --kube-context "$KUBE_CONTEXT" -n "$NS" -f "$VALUES" \
   --set-string deployment="$DEPLOYMENT" --wait=legacy --timeout=5m
 if yq -e '.services[strenv(INSTANCE)].endpoints.https.tlsManaged' "$INSTALL_DIR/restic-connections.yaml" >/dev/null; then
   kubectl --context "$KUBE_CONTEXT" -n "$NS" wait "certificate/$TLS_SECRET" --for=condition=Ready --timeout=10m
@@ -299,7 +301,7 @@ On that client, execute:
 
 Keep the point until retention authorizes deletion. Hand consumers only their repository URL, encryption key, scoped reader/writer credentials and validating CA. Independently retain history and keys; reader transport credentials alone cannot decrypt it.
 
-Return to the workstation's selected deployment for package operations. Application capture/reconstruction and backend maintenance use their packaged native workers; they do not require a workstation Restic installation.
+Return to the workstation's selected deployment for package operations. Application capture/reconstruction uses packaged native workers. [Repository maintenance](#native-maintenance) runs separately on the selected operator-controlled host; it does not require Restic on the workstation.
 
 ### Retain operating and recovery inputs
 
@@ -372,6 +374,8 @@ Continue with the selected operation.
 
 First [load retained context](#load-retained-context). No chart preparation, connection rendering or installation-value change is needed. Export needed lifecycle/copy logs before stopping: ending active work may delete Jobs and their Pods. Keep other operators/reconcilers from changing intent during the operation.
 
+First finish or cancel [operator-owned maintenance](#maintenance-completion-and-interruption) and confirm its execution has ended; stopping the endpoint does not cancel a client on another host.
+
 ```bash
 kubectl --context "$KUBE_CONTEXT" -n "$NS" patch resticapplication/backup-restic \
   --type=merge -p '{"spec":{"running":false}}'
@@ -412,7 +416,7 @@ The [focused observation exercise](tests/observation.mjs) checks active-transfer
 Use this for deliberate static configuration changes to the same recorded package, not a release upgrade. First [stop the endpoint](#stop-and-start) and confirm drainage, then [prepare chart-backed operations](#prepare-chart-backed-operations). Edit only the intended static settings in the retained installation record, or leave it unchanged to reapply them. Do not recreate the application or set `running` through Helm.
 
 ```bash
-helm upgrade "$RELEASE" "$CHART" --kube-context "$KUBE_CONTEXT" -n "$NS" --reset-values -f "$VALUES" \
+helm upgrade "$RELEASE" "$CHART" --server-side=false --kube-context "$KUBE_CONTEXT" -n "$NS" --reset-values -f "$VALUES" \
   --set-string deployment="$DEPLOYMENT" --wait=legacy --timeout=5m
 kubectl --context "$KUBE_CONTEXT" -n "$NS" wait resticapplication/backup-restic --for=condition=Stopped --timeout=30m
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get resticapplication/backup-restic -o json | \
@@ -476,7 +480,7 @@ printf admin > "$directory/admin.username"
 kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret generic "$ADMIN" \
   --from-file=username="$directory/admin.username" --from-file=restPassword="$directory/admin.restPassword" \
   --from-file=password="$directory/password" --from-file=ca.crt="$INSTALL_DIR/protected/ca.crt"
-helm upgrade "$RELEASE" "$CHART" --kube-context "$KUBE_CONTEXT" -n "$NS" --reset-values -f "$VALUES" \
+helm upgrade "$RELEASE" "$CHART" --server-side=false --kube-context "$KUBE_CONTEXT" -n "$NS" --reset-values -f "$VALUES" \
   --set-string deployment="$DEPLOYMENT" --wait=legacy --timeout=5m
 kubectl --context "$KUBE_CONTEXT" -n "$NS" wait resticapplication/backup-restic --for=condition=Ready --timeout=30m
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get resticapplication/backup-restic -o json | \
@@ -533,7 +537,7 @@ yq -i '.services[strenv(INSTANCE)].replication += [{
   "schedule": strenv(COPY_SCHEDULE), "timeZone": "Etc/UTC", "suspend": false, "activeDeadlineSeconds": 3600
 }]' "$VALUES"
 kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret generic "$COPY_SECRET" --from-file="$SECONDARY_INPUTS/"
-helm upgrade "$RELEASE" "$CHART" --kube-context "$KUBE_CONTEXT" -n "$NS" --reset-values -f "$VALUES" \
+helm upgrade "$RELEASE" "$CHART" --server-side=false --kube-context "$KUBE_CONTEXT" -n "$NS" --reset-values -f "$VALUES" \
   --set-string deployment="$DEPLOYMENT" --wait=legacy --timeout=5m
 kubectl --context "$KUBE_CONTEXT" -n "$NS" wait resticapplication/backup-restic --for=condition=Ready --timeout=30m
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get resticapplication/backup-restic -o json | \
@@ -623,7 +627,7 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" patch resticapplication/backup-restic
   --type=merge -p '{"spec":{"running":false}}'
 kubectl --context "$KUBE_CONTEXT" -n "$NS" wait resticapplication/backup-restic --for=condition=Stopped --timeout=30m
 yq -i '.operations.deployments[strenv(DEPLOYMENT)].ingressEnabled = false' "$VALUES"
-helm upgrade "$RELEASE" "$CHART" --kube-context "$KUBE_CONTEXT" -n "$NS" --reset-values -f "$VALUES" \
+helm upgrade "$RELEASE" "$CHART" --server-side=false --kube-context "$KUBE_CONTEXT" -n "$NS" --reset-values -f "$VALUES" \
   --set-string deployment="$DEPLOYMENT" --wait=legacy --timeout=5m
 kubectl --context "$KUBE_CONTEXT" -n "$NS" wait ingressroutetcp/backup-restic \
   --for=delete --timeout=5m
@@ -789,7 +793,7 @@ Require authoritative/public DNS and no conflicting AAAA before managed issuance
 Run [Create application intent](#create-application-intent) for this selected target with `INITIAL_RUNNING=true`. This is new target intent, independent of the source's stop. Then install static configuration and verify reconstruction:
 
 ```bash
-helm install "$RELEASE" "$CHART" --kube-context "$KUBE_CONTEXT" -n "$NS" -f "$VALUES" \
+helm install "$RELEASE" "$CHART" --server-side=false --kube-context "$KUBE_CONTEXT" -n "$NS" -f "$VALUES" \
   --set-string deployment="$DEPLOYMENT" --wait=legacy --timeout=5m
 if yq -e '.services[strenv(INSTANCE)].endpoints.https.tlsManaged' "$INSTALL_DIR/restic-connections.yaml" >/dev/null; then
   kubectl --context "$KUBE_CONTEXT" -n "$NS" wait "certificate/$TLS_SECRET" --for=condition=Ready --timeout=10m
@@ -818,7 +822,7 @@ done < <(yq -r '.credentials.bindings[strenv(INSTANCE)].replication[]?.destinati
 yq -i 'load(strenv(REPLICATION_BEFORE)) as $before |
   del(.services[strenv(INSTANCE)].replication) |
   .services[strenv(INSTANCE)] = (.services[strenv(INSTANCE)] * $before)' "$VALUES"
-helm upgrade "$RELEASE" "$CHART" --kube-context "$KUBE_CONTEXT" -n "$NS" --reset-values -f "$VALUES" \
+helm upgrade "$RELEASE" "$CHART" --server-side=false --kube-context "$KUBE_CONTEXT" -n "$NS" --reset-values -f "$VALUES" \
   --set-string deployment="$DEPLOYMENT" --wait=legacy --timeout=5m
 kubectl --context "$KUBE_CONTEXT" -n "$NS" wait resticapplication/backup-restic --for=condition=Ready --timeout=30m
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get resticapplication/backup-restic -o json |
@@ -833,7 +837,7 @@ Failed or interrupted native work leaves the target failed across restart/stop/s
 
 ## Supported uninstall
 
-Starting condition: [retained context loaded](#load-retained-context), retained configuration/credentials/history, authorized removal and no concurrent intent writer. Chart acquisition is not required. Read the retained claim identity from the installation record or live CR before deleting it. Stop consumer publication and finish required replication before draining the endpoint. Export required logs first. Delete the application while its controller is alive, then uninstall Helm:
+Starting condition: [retained context loaded](#load-retained-context), retained configuration/credentials/history, authorized removal and no concurrent intent writer. Chart acquisition is not required. First confirm [operator-owned maintenance has ended](#maintenance-completion-and-interruption). Read the retained claim identity from the installation record or live CR before deleting it. Stop consumer publication and finish required replication before draining the endpoint. Export required logs first. Delete the application while its controller is alive, then uninstall Helm:
 
 ```bash
 CLAIM=$(kubectl --context "$KUBE_CONTEXT" -n "$NS" get resticapplication/backup-restic -o jsonpath='{.spec.existingClaim}')
@@ -862,7 +866,7 @@ Finalization releases only this application's claim binding after confirmed drai
 Only after successful finalization/uninstall, with the same intact claim/configuration/Secrets and no failed markers or competing owner. First [prepare chart-backed operations](#prepare-chart-backed-operations) for this deployment; do not run **Inspect an installed endpoint**, since its application resource has deliberately been removed. Run [Create application intent](#create-application-intent) with explicitly selected `INITIAL_RUNNING=true` for this new CR, then reinstall:
 
 ```bash
-helm install "$RELEASE" "$CHART" --kube-context "$KUBE_CONTEXT" -n "$NS" -f "$VALUES" \
+helm install "$RELEASE" "$CHART" --server-side=false --kube-context "$KUBE_CONTEXT" -n "$NS" -f "$VALUES" \
   --set-string deployment="$DEPLOYMENT" --wait=legacy --timeout=5m
 kubectl --context "$KUBE_CONTEXT" -n "$NS" wait resticapplication/backup-restic --for=condition=Ready --timeout=30m
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get resticapplication/backup-restic -o json | \
@@ -874,55 +878,80 @@ Require unchanged repository identity/history, an old-point restore and a new ba
 
 ## Native maintenance
 
-### Check repository integrity
+Use a separate trusted maintenance context on an operator-controlled host with native Restic 0.19.1 and jq. The administrator supplies the existing repository encryption key, `admin.restPassword` and validating `ca.crt` from protected custody. This is the same repository-scoped authority used for endpoint maintenance, not a grant to consumers: do not add admin credentials to the verification/recovery client or application inputs.
 
-First [prepare chart-backed operations](#prepare-chart-backed-operations) and select one declared repository. Pause conflicting consumer/copy work without stopping the endpoint; maintenance needs its HTTPS service. Choose a unique invocation name. The Job takes native exclusive locks and performs full check --read-data; it never unlocks or initializes implicitly:
+Size available RAM, local cache and temporary storage for the selected repository, and keep repository-side repack headroom. Writable directories alone do not establish capacity. Full checking reads all repository data and uses a fresh temporary cache; prune loads the index and retained trees and can stage repacked uploads locally. [Upstream tuning guidance](https://github.com/restic/restic/blob/v0.19.1/doc/047_tuning_parameters.rst#pack-size) relates temporary staging to pack size and backend concurrency, not a fixed total RAM/cache requirement. A small acceptance fixture does not size a larger repository.
+
+First [load retained context](#load-retained-context) on the workstation and select one repository from its retained connection declaration; no chart acquisition or Job rendering is required:
 
 ```bash
 export REPOSITORY=records
-MAINTENANCE="check-$(date -u +%Y%m%d%H%M%S)"
-HELM_INSTANCE=${INSTANCE//./\\.}
-ADMIN=$(yq -er '.backup.providers[strenv(INSTANCE)].repositories[strenv(REPOSITORY)].adminSecret' "$INSTALL_DIR/restic-connections.yaml")
-helm template "$RELEASE" "$CHART" -n "$NS" -f "$VALUES" \
-  --set-string deployment="$DEPLOYMENT" \
-  --set "services.$HELM_INSTANCE.maintenance.enabled=true" \
-  --set-string "services.$HELM_INSTANCE.maintenance.name=$MAINTENANCE" \
-  --set-string "services.$HELM_INSTANCE.maintenance.repository=$REPOSITORY" \
-  --set "services.$HELM_INSTANCE.maintenance.action=check" \
-  --set-string "services.$HELM_INSTANCE.maintenance.host=$RESTIC_HOST" \
-  --set-string "services.$HELM_INSTANCE.maintenance.credentialsSecret=$ADMIN" \
-  --show-only templates/maintenance.yaml | kubectl --context "$KUBE_CONTEXT" -n "$NS" create -f -
-kubectl --context "$KUBE_CONTEXT" -n "$NS" wait "job/backup-restic-$MAINTENANCE" --for=condition=complete --timeout=30m
-kubectl --context "$KUBE_CONTEXT" -n "$NS" logs "job/backup-restic-$MAINTENANCE"
+export REPOSITORY_URL
+REPOSITORY_URL=$(yq -er '.backup.providers[strenv(INSTANCE)].repositories[strenv(REPOSITORY)].repository' \
+  "$INSTALL_DIR/restic-connections.yaml")
 ```
 
-The hostname must be reachable from the Job and covered by its validating CA. Keep admin credentials separate. Inspect the native result and retain diagnostics while investigating a failed Job; failure is not permission for blind replay or unlock. Resume paused publication/copies after successful maintenance.
+On the maintenance host, use that resolved `REPOSITORY_URL` and supply the protected input directory and a working directory on storage with the required capacity. These paths are on that host, not implicitly on the workstation. Keep tracing off and stop at a failed command:
+
+```bash
+export MAINTENANCE_INPUTS=/protected/records-maintenance
+export MAINTENANCE_WORK=/working/records-maintenance
+umask 077
+mkdir -p "$MAINTENANCE_WORK/cache" "$MAINTENANCE_WORK/tmp"
+export RESTIC_REPOSITORY="$REPOSITORY_URL"
+export RESTIC_PASSWORD_FILE="$MAINTENANCE_INPUTS/password"
+export RESTIC_REST_USERNAME=admin
+export RESTIC_REST_PASSWORD="$(cat "$MAINTENANCE_INPUTS/admin.restPassword")"
+export RESTIC_CACERT="$MAINTENANCE_INPUTS/ca.crt"
+export RESTIC_CACHE_DIR="$MAINTENANCE_WORK/cache"
+export TMPDIR="$MAINTENANCE_WORK/tmp"
+```
+
+Pause conflicting consumer/copy work without stopping the endpoint; maintenance needs its validating HTTPS service. Keep each native command attached and in the foreground, without a Kubernetes Job, scheduler, background shell or automatic replay. Both operations take native exclusive locks and never initialize or unlock implicitly.
+
+### Check repository integrity
+
+In the prepared maintenance context:
+
+```bash
+restic check --read-data
+```
+
+Require exit status zero and inspect the native result before resuming paused publication/copies.
 
 ### Delete an authorized recovery point
 
-Starting condition: [chart-backed operations prepared](#prepare-chart-backed-operations), a selected full snapshot ID, and deletion authorized against that repository's retention and holds. Pause conflicting consumer/copy work without stopping the endpoint. Primary and secondary retention are independent; this operation does not delete the corresponding secondary point or prevent a later copy from recreating it.
+Starting condition: the prepared maintenance context, a selected full snapshot ID, and deletion authorized against that repository's retention and holds, including completion of its native prune if interrupted. Primary and secondary retention are independent; this operation does not delete the corresponding secondary point or prevent a later copy from recreating it.
 
 ```bash
-export REPOSITORY=records
 export FULL_SNAPSHOT_ID=REPLACE_WITH_SELECTED_64_CHARACTER_ID
-MAINTENANCE="forget-$(date -u +%Y%m%d%H%M%S)"
-HELM_INSTANCE=${INSTANCE//./\\.}
-ADMIN=$(yq -er '.backup.providers[strenv(INSTANCE)].repositories[strenv(REPOSITORY)].adminSecret' "$INSTALL_DIR/restic-connections.yaml")
-helm template "$RELEASE" "$CHART" -n "$NS" -f "$VALUES" \
-  --set-string deployment="$DEPLOYMENT" \
-  --set "services.$HELM_INSTANCE.maintenance.enabled=true" \
-  --set-string "services.$HELM_INSTANCE.maintenance.name=$MAINTENANCE" \
-  --set-string "services.$HELM_INSTANCE.maintenance.repository=$REPOSITORY" \
-  --set "services.$HELM_INSTANCE.maintenance.action=forget-prune" \
-  --set-string "services.$HELM_INSTANCE.maintenance.snapshot=$FULL_SNAPSHOT_ID" \
-  --set-string "services.$HELM_INSTANCE.maintenance.host=$RESTIC_HOST" \
-  --set-string "services.$HELM_INSTANCE.maintenance.credentialsSecret=$ADMIN" \
-  --show-only templates/maintenance.yaml | kubectl --context "$KUBE_CONTEXT" -n "$NS" create -f -
-kubectl --context "$KUBE_CONTEXT" -n "$NS" wait "job/backup-restic-$MAINTENANCE" --for=condition=complete --timeout=30m
-kubectl --context "$KUBE_CONTEXT" -n "$NS" logs "job/backup-restic-$MAINTENANCE"
+[[ "$FULL_SNAPSHOT_ID" =~ ^[a-f0-9]{64}$ ]]
+restic cat snapshot "$FULL_SNAPSHOT_ID"
+restic forget --prune "$FULL_SNAPSHOT_ID"
+restic list snapshots > "$MAINTENANCE_WORK/snapshots-after.ids"
+jq -Rse --arg id "$FULL_SNAPSHOT_ID" 'split("\n") | index($id) == null' \
+  "$MAINTENANCE_WORK/snapshots-after.ids"
+restic check
 ```
 
-Require successful native forget/prune before resuming paused work. The package neither selects retention points nor schedules deletion; a failed Job requires inspection, not blind replay or unlock.
+Require successful native forget/prune, the selected ID absent, the intended retained points present and a successful integrity check before resuming paused work. The package neither selects retention points nor schedules deletion.
+
+### Maintenance completion and interruption
+
+Before stopping or removing the endpoint, let every maintenance command finish, or interrupt it with Ctrl-C and wait for the native process to exit. SIGINT/SIGTERM cancel native work, but lock cleanup can still retry against an unavailable endpoint. Endpoint loss, a client timeout or a lost SSH session is not proof that execution ended. If the original terminal is unavailable, identify the exact process on its executor, signal it there and confirm it has terminated before proceeding; an unreachable executor leaves this unresolved.
+
+Do not leave previously submitted maintenance Jobs queued or running: finish them, or delete those Jobs and confirm their Pods have ended before switching to this procedure. Endpoint stop alone does not prevent queued work from running after restart. Once foreground maintenance has exited, there is no scheduled invocation to revive on endpoint re-entry.
+
+Inspect diagnostics before retrying. Native `forget --prune` removes the snapshot before pruning; an interrupted command may therefore have completed deletion without completing prune. Re-enter the same maintenance context after confirming the previous process has ended, then use `restic list snapshots` to establish the selected full ID's presence. If it remains, inspect the result before explicitly retrying that authorized `forget --prune`. If it is absent, finish the same authorized cleanup directly:
+
+```bash
+restic prune
+restic check
+```
+
+Replaying `forget --prune` for an already absent snapshot does not run prune. Ordinary native prune preserves repository usability when interrupted; it does not roll back an authorized snapshot deletion. A remaining lock is not executable work and is not permission for blind unlock: establish its holder has ended and exclude other users before any native stale-lock recovery. Never disable locking or use unsafe no-space recovery as an automatic retry. See [upstream deletion/interruption semantics](https://github.com/restic/restic/blob/v0.19.1/doc/060_forget.rst) and [signal handling](https://github.com/restic/restic/blob/v0.19.1/cmd/restic/cleanup.go).
+
+After maintenance and inspection are complete, leave this dedicated shell context rather than reusing its admin environment for verification or application work.
 
 ## Helm inputs and connections
 
@@ -938,7 +967,6 @@ Require successful native forget/prune before resuming paused work. The package 
 | repositories | []; each name derives <name>-repository-auth/key/admin bindings |
 | repositories[].recovery | Surviving host, repository and reader credentialsSecret |
 | replication | Independent destinations, schedules, suspension and deadlines |
-| maintenance | Selected repository, admin credentials, check or one-point forget-prune |
 
 Render declarations offline with the verified chart:
 

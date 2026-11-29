@@ -113,14 +113,5 @@
   {{- $_ := set $routes $route true -}}
   {{- if and (eq .repository .destination.repository) (has (lower .destination.host) $localHosts) -}}{{- fail "replication destination must not be the same local source repository" -}}{{- end -}}
 {{- end -}}
-{{- $maintenance := $service.maintenance -}}
-{{- if eq $maintenance.action "forget-prune" -}}
-  {{- if not (regexMatch "^[a-f0-9]{64}$" $maintenance.snapshot) -}}{{- fail "maintenance.snapshot must be a full 64-character snapshot ID for forget-prune" -}}{{- end -}}
-{{- end -}}
-{{- if $maintenance.enabled -}}
-  {{- if not (hasKey $repos $maintenance.repository) -}}{{- fail "maintenance.repository must name a declared repository" -}}{{- end -}}
-  {{- $_ := required "maintenance.host is required when enabled" $maintenance.host -}}
-  {{- $_ := required "maintenance.credentialsSecret is required when enabled" $maintenance.credentialsSecret -}}
-{{- end -}}
 {{- toYaml $service -}}
 {{- end -}}

@@ -9,11 +9,3 @@ ingress:
   entryPoint: websecure
 repositories: []
 replication: []
-maintenance:
-  enabled: false
-  name: maintenance
-  repository: ""
-  action: check
-  snapshot: ""
-  host: ""
-  credentialsSecret: ""

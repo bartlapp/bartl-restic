@@ -222,18 +222,15 @@ check('recovery declarations expose external retained prerequisites without cred
 check('duplicate repositories fail before either rendering mode publishes misleading connections', () => {
   const v = base(); selected(v).repositories = [{name: 'records'}, {name: 'records'}]; rejects(v); rejects(v, {mode: 'connections'});
 });
-check('maintenance remains explicit, repository scoped, admin only and snapshot constrained', () => {
+check('maintenance cannot create detached work through service values', () => {
   const v = base(); selected(v).repositories = [{name: 'records'}];
   assert.equal(deployment(v).docs.some(d => d.kind === 'Job'), false);
-  selected(v).maintenance = {enabled: true}; rejects(v);
-  selected(v).maintenance = {enabled: true, repository: 'records', host: 'restic.acme.example', credentialsSecret: 'records-repository-admin'};
-  const job = deployment(v).docs.find(d => d.kind === 'Job'); assert.ok(job);
-  const container = job.spec.template.spec.containers[0];
-  assert.equal(container.env.find(e => e.name === 'RESTIC_REPOSITORY').value, 'rest:https://restic.acme.example/records/');
-  selected(v).maintenance.action = 'forget-prune'; rejects(v);
-  selected(v).maintenance.snapshot = 'a'.repeat(64);
-  deployment(v);
-  selected(v).maintenance.snapshot = 'short'; rejects(v);
-  selected(v).maintenance.snapshot = 'a'.repeat(64); selected(v).maintenance.repository = 'undeclared'; rejects(v);
+  for (const maintenance of [{}, {enabled: false}, {
+    enabled: true, repository: 'records', host: 'restic.acme.example',
+    credentialsSecret: 'records-repository-admin', action: 'forget-prune', snapshot: 'a'.repeat(64),
+  }]) {
+    selected(v).maintenance = maintenance;
+    rejects(v); rejects(v, {mode: 'connections'});
+  }
 });
 console.log(`${checks} chart behavior checks passed`);

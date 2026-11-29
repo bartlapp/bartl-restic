@@ -161,7 +161,7 @@ try {
   const valuesPath = join(privateDir, 'values.json');
   writeFileSync(valuesPath, JSON.stringify({ installation: namespace, services: { restic: resticService } }), { mode: 0o600 });
   precreateApplication({command, chart: process.env.BARTL_RESTIC_CHART || join(root, 'chart'), release: 'primary', namespace, valuesFile: valuesPath});
-  command('helm', ['upgrade', '--install', 'primary', process.env.BARTL_RESTIC_CHART || join(root, 'chart'), '--namespace', namespace, '-f', valuesPath, '--wait=legacy', '--timeout', '5m'], { timeout: 330000 });
+  command('helm', ['upgrade', '--install', 'primary', process.env.BARTL_RESTIC_CHART || join(root, 'chart'), '--namespace', namespace, '-f', valuesPath, '--server-side=false', '--reset-values', '--wait=legacy', '--timeout', '5m'], { timeout: 330000 });
   await state('Ready');
   const volumeMounts = ['reader', 'writer', 'admin'].map(role => ({ name: role, mountPath: `/credentials/${role}`, readOnly: true }));
   apply({ apiVersion: 'v1', kind: 'Pod', metadata: { name: 'primary-client' }, spec: { automountServiceAccountToken: false, restartPolicy: 'Never',
