@@ -397,11 +397,13 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get resticapplication/backup-restic -
 
 The controller observes and checks retained repositories again. Ordinary process/controller restart while running uses retained state without reinitializing it or consulting recovery sources.
 
-### Established-serving withdrawal: proposed simplification
+### Established-serving withdrawal
 
-Current [serving admission](internal/native/serve.go) starts a [continuous monitor](internal/native/admission.go) in addition to the controller's stop/drain path. With the controller unavailable but API access working, the monitor can stop nginx after PVC ownership is revoked. The [observation exercise](tests/observation.mjs) requires that extra behavior; it is not the ordinary stop interface above.
+The controller solely owns withdrawal and confirmed drainage of established HTTPS serving: it removes Service access, scales the endpoint down and waits for owned workloads to end before reporting current-generation `Stopped`. A pending request is not drainage. Keep the controller available; after an interruption it reconciles the retained stop intent. PVC annotation changes alone are not a controller-independent withdrawal interface.
 
-The proposed boundary is controller-owned withdrawal of established serving, retaining positive admission of every new HTTPS process, native-operation safeguards, graceful nginx termination and confirmed drainage before `Stopped`. Removing continuous serving monitoring would remove controller-independent annotation-based revocation, so this is an operating-contract decision, not behavior-neutral cleanup. No removal is implemented or approved by this note. Before accepting that change, exercise stop during an active transfer, continued established service during API outage, refused fresh startup without admission, and controller recovery completing a pending stop. Independent retirement remains necessary when drainage cannot be confirmed.
+Every new HTTPS process still requires positive application and PVC admission. Once admitted, nginx continues serving through API observation loss without a time limit; changing intent while the controller is unavailable does not itself stop that process. Native lifecycle and copy work retain their ongoing guards. Endpoint termination sends graceful nginx `QUIT`, with a bounded 20-second fallback; in-flight requests may complete within that bound, not indefinitely. If controller recovery cannot establish actual drainage, independently retire the source before activating a replacement.
+
+The [focused observation exercise](tests/observation.mjs) checks active-transfer stop/drain, established service during API loss, refused fresh admission and controller recovery completing pending stop. Its observed results belong to the exact candidate's release evidence; the changed path is not qualified by earlier release results.
 
 ## Apply static configuration and restart the controller
 
@@ -997,7 +999,7 @@ node tests/replication.mjs
 node tests/observation.mjs
 ```
 
-Each runner creates a namespace, finalizes stopped applications before uninstall on success, then destroys disposable data separately. Failures retain diagnostics. Keep the controller alive through finalization. The observation runner needs API Service/EndpointSlice and node-address reads and a temporary root probe with NET_ADMIN; it isolates API traffic while authenticated clients remain available. Require observed API failures and the guard's failure log, not merely configured isolation.
+Each runner creates a namespace, finalizes stopped applications before uninstall on success, then destroys disposable data separately. Failures retain diagnostics. Keep the controller alive through finalization. The observation runner needs API Service/EndpointSlice and node-address reads and a temporary root probe with NET_ADMIN; it isolates API traffic while authenticated clients remain available. Require actual failed API requests, unchanged established endpoint identity with a new byte-correct backup/restore, refused fresh HTTPS admission and confirmed controller-owned drainage, not guard log text or merely configured isolation.
 
 Output defaults to an external private temporary directory. `BARTL_RESTIC_EVIDENCE_DIR` selects another external path; checkout paths and symlink aliases are rejected. `raw.json` holds redacted diagnostics; `qualification.json` holds selected results and source provenance. Provenance records run-start HEAD, dirty state and hashes of implementation, build and test files; a dirty run qualifies those bytes, not HEAD alone. Keep raw artifacts outside Git and put exact artifacts, concise results, limits and cleanup/budget outcome in the release/integration record. Do not add session reports.
 

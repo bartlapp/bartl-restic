@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -26,9 +25,6 @@ type admission struct {
 	mode       string
 	generation int64
 	tokenFile  string
-
-	// boundClaim belongs only to an already admitted endpoint process.
-	boundClaim string
 }
 
 func newAdmission(mode string) (*admission, error) {
@@ -163,9 +159,6 @@ func (a *admission) checkApplication(ctx context.Context, token string) (string,
 	if app.Spec.ExistingClaim == "" || os.Getenv("PVC_UID") == "" {
 		return "", errors.New("missing live PVC execution identity")
 	}
-	if a.boundClaim != "" && app.Spec.ExistingClaim != a.boundClaim {
-		return "", revoked("serving application no longer names its admitted claim")
-	}
 	return app.Spec.ExistingClaim, nil
 }
 
@@ -198,9 +191,6 @@ func (a *admission) observe(ctx context.Context) (string, error) {
 	if errors.Is(appErr, errAdmissionRevoked) {
 		return "", appErr
 	}
-	if a.boundClaim != "" {
-		claim = a.boundClaim
-	}
 	if claim == "" {
 		return "", appErr
 	}
@@ -222,27 +212,15 @@ func (a *admission) monitor(ctx context.Context, cancel context.CancelCauseFunc)
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	defer a.client.CloseIdleConnections()
-	unavailable := false
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			err := a.check(ctx)
-			if a.mode == "serve" && err != nil && !errors.Is(err, errAdmissionRevoked) {
-				if !unavailable {
-					log.Printf("endpoint admission observation unavailable; retaining admitted process: %v", err)
-					unavailable = true
-				}
-				continue
-			}
 			if err != nil {
 				cancel(err)
 				return
-			}
-			if unavailable {
-				log.Print("endpoint admission observation verified again")
-				unavailable = false
 			}
 		}
 	}

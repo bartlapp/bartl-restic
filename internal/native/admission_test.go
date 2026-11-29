@@ -206,38 +206,6 @@ func TestAdmissionDistinguishesRevocationFromUnavailableObservation(t *testing.T
 	}
 }
 
-func TestAdmissionNegativeDominatesUnavailableObservation(t *testing.T) {
-	t.Setenv("PVC_UID", "original-pvc")
-	for _, negative := range []string{"application", "PVC"} {
-		t.Run(negative, func(t *testing.T) {
-			app := admittedApplication("serve")
-			if negative == "application" {
-				app.Spec.Running = false
-			}
-			guard := fixtureAdmission(t, app, "serve", func(w http.ResponseWriter, r *http.Request) {
-				if negative == "application" {
-					w.WriteHeader(http.StatusServiceUnavailable)
-					return
-				}
-				pvc := admittedPVC()
-				delete(pvc["metadata"].(map[string]any), "annotations")
-				json.NewEncoder(w).Encode(pvc)
-			})
-			guard.boundClaim = "data"
-			if negative == "PVC" {
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					w.WriteHeader(http.StatusServiceUnavailable)
-				}))
-				defer server.Close()
-				guard.url = server.URL
-			}
-			if err := guard.check(context.Background()); !errors.Is(err, errAdmissionRevoked) {
-				t.Fatalf("confirmed negative lost to unavailable observation: %v", err)
-			}
-		})
-	}
-}
-
 func TestWorkerMonitorsRemainFailClosedOnUnavailableObservation(t *testing.T) {
 	t.Setenv("PVC_UID", "original-pvc")
 	t.Setenv("OPERATION_UID", "operation")

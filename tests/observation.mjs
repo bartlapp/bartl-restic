@@ -20,7 +20,7 @@ const namespace = `restic-observe-${Date.now().toString(36)}-${randomBytes(3).to
 const directory = createArtifactDirectory(root, namespace);
 const privateDir = join(directory, 'private'); mkdirSync(privateDir, { mode: 0o700 });
 const evidence = { schema: 1, started: new Date().toISOString(), source: snapshotSource(root), namespace,
-  scope: 'Endpoint admission observation outage, fresh-process refusal, confirmed ownership revocation, scoped worker RBAC and active HTTPS drain',
+  scope: 'Established HTTPS continuity during API loss, fresh-process admission refusal, pending stop controller recovery, scoped worker RBAC and active HTTPS drain',
   environment: { endpointImages: [] }, namespaceCleanup: 'not-created', commands: [], assertions: [], status: 'running' };
 const sensitive = [];
 const redact = value => sensitive.reduce((text, secret) => text.split(secret).join('[REDACTED]'), String(value));
@@ -95,9 +95,6 @@ function apiRequest(pod, path, options = {}) {
 }
 const appPath = `/apis/restic.bartl.sh/v1alpha2/namespaces/${namespace}/resticapplications/primary-restic`;
 const pvcPath = `/api/v1/namespaces/${namespace}/persistentvolumeclaims/primary-data`;
-function guardLogs(pod, since, previous = false) {
-  return k(['logs', pod.metadata.name, '-c', 'https', `--since-time=${since}`, ...(previous ? ['--previous'] : [])], { allowFailure: true, record: false }).stdout;
-}
 let exclusions, isolatedPod;
 function isolate(pod) {
   apply({ apiVersion: 'networking.k8s.io/v1', kind: 'NetworkPolicy', metadata: { name: 'endpoint-api-outage' }, spec: {
@@ -115,13 +112,11 @@ function unisolate() {
   isolatedPod = undefined;
   k(['delete', 'networkpolicy', 'endpoint-api-outage', '--ignore-not-found']);
 }
-async function proveOutage(pod, since) {
+async function proveOutage(pod) {
   await until('endpoint real token API GET fails under egress isolation', () => {
     const result = apiRequest(pod, appPath, { allowFailure: true }); return result.status !== 0 && result.stdout.trim() === '000';
   }, 30000);
   assert('endpoint API egress really fails, rather than assuming NetworkPolicy enforcement', true, { excludedAddresses: exclusions });
-  await until('admitted guard reports unavailable observation', () => /endpoint admission observation unavailable; retaining admitted process/.test(guardLogs(pod, since)), 90000);
-  assert('actual guard retains previously admitted process on unavailable observation', true);
 }
 async function backupRestore(tag) {
   const hashes = 'sha256sum payload; if test -f outage-new; then sha256sum outage-new; fi';
@@ -191,22 +186,22 @@ try {
   try {
     const before = get('pod', pod.metadata.name, { record: false });
     assert('baseline HTTPS container has zero restarts', before.status.containerStatuses.find(status => status.name === 'https').restartCount === 0);
-    const since = new Date().toISOString(); isolate(pod); await proveOutage(pod, since);
+    isolate(pod); await proveOutage(pod);
     await accessible();
     shell('primary-client', 'restic', 'dd if=/dev/urandom of=/fixture/outage-new bs=1048576 count=1');
     await backupRestore('api-outage');
     const after = get('pod', pod.metadata.name, { record: false });
     assert('same endpoint Pod and every container restart count remain unchanged through API outage', after.metadata.uid === before.metadata.uid && after.status.containerStatuses.every(status => status.restartCount === 0));
-    unisolate(); await until('guard observes API recovery', () => /observation verified again/.test(guardLogs(pod, since))); await accessible();
+    unisolate(); await until('worker API connectivity restored', () => apiRequest(pod, appPath, { allowFailure: true }).stdout.trim() === '200'); await accessible();
   } finally { unisolate(); await startController(); }
 
   await state('Ready'); pod = await endpoint();
   await stopController();
   try {
-    const admitted = app(); const since = new Date().toISOString(); isolate(pod); await proveOutage(pod, since);
+    const admitted = app(); isolate(pod); await proveOutage(pod);
     k(['delete', 'pod', pod.metadata.name, '--wait=true', '--timeout=2m']);
     pod = await until('replacement endpoint runs under preexisting isolation', () => endpointPods().find(candidate => candidate.metadata.uid !== pod.metadata.uid && candidate.status.phase === 'Running'), 300000);
-    await until('new HTTPS process reports actual admission observation error', () => /(?:context deadline exceeded|Client.Timeout|i\/o timeout|connect:|admission observation unavailable)/.test(guardLogs(pod, since) + guardLogs(pod, since, true)), 120000);
+    await until('new HTTPS admission has failed and restarted under API isolation', () => get('pod', pod.metadata.name, { record: false }).status.containerStatuses?.some(status => status.name === 'https' && status.restartCount > 0), 120000);
     assert('old successful CR admission is preserved during replacement isolation', app().status.operation?.result === admitted.status.operation?.result && admitted.status.operation?.result === 'Succeeded');
     for (let attempt = 0; attempt < 5; attempt++) {
       assert('fresh Pod has no direct client HTTPS before fresh positive observation', request(pod, { allowFailure: true }).status !== 0);
@@ -221,19 +216,23 @@ try {
   await state('Ready'); pod = await endpoint();
   await stopController();
   try {
-    const uid = app().metadata.uid; const since = new Date().toISOString(); isolate(pod); await proveOutage(pod, since);
-    k(['annotate', 'pvc', 'primary-data', 'restic.bartl.sh/application-uid-']);
-    for (let attempt = 0; attempt < 5; attempt++) { assert('unobservable ownership revocation does not stop admitted endpoint', request(pod, { allowFailure: true }).status === 0); await sleep(1000); }
-    unisolate();
-    await until('confirmed ownership revocation shuts down HTTPS guard', () => /current PVC ownership refuses work/.test(guardLogs(pod, since) + guardLogs(pod, since, true)), 120000);
-    await until('confirmed revocation refuses new direct client requests', () => request(pod, { allowFailure: true }).status !== 0);
-    assert('observed ownership revocation refuses new HTTPS requests without controller intervention', true);
-    k(['annotate', 'pvc', 'primary-data', `restic.bartl.sh/application-uid=${uid}`, '--overwrite']);
-    await accessible();
-    assert('correct ownership permits fresh guard startup and client recovery', true);
+    k(['patch', 'resticapplication', 'primary-restic', '--type=merge', '-p', '{"spec":{"running":false}}']);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const pending = app();
+      assert('pending stop without controller is not current-generation Stopped',
+        pending.spec.running === false && !pending.status?.conditions?.some(condition =>
+          condition.type === 'Stopped' && condition.status === 'True' && condition.observedGeneration === pending.metadata.generation));
+      assert('established HTTPS remains available until controller withdraws it', request(pod, { allowFailure: true }).status === 0);
+      await sleep(1000);
+    }
   } finally { unisolate(); await startController(); }
-  await state('Ready');
-  await qualifyDrain({ k, get, shell, assert, until, namespace, name: 'primary', host, stopController, startController });
+  await state('Stopped');
+  assert('recovered controller completes pending stop and removes every endpoint Pod',
+    get('deployment', 'primary-restic', { record: false }).spec.replicas === 0 &&
+    !get('pods', null, { record: false }).items.some(candidate => candidate.metadata.labels?.['app.kubernetes.io/name'] === 'primary-restic'));
+  k(['patch', 'resticapplication', 'primary-restic', '--type=merge', '-p', '{"spec":{"running":true}}']);
+  await state('Ready'); await accessible();
+  await qualifyDrain({ k, get, shell, assert, until, namespace, name: 'primary', host });
   await state('Stopped');
   uninstallStoppedApplication({ command, namespace, release: 'primary' });
   k(['delete', 'namespace', namespace, '--wait=true', '--timeout=3m'], { timeout: 210000 }); evidence.namespaceCleanup = 'deleted'; evidence.status = 'passed';

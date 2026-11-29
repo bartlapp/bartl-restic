@@ -3,7 +3,6 @@ package native
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +19,7 @@ type serveFixture struct {
 	started string
 	quit    string
 	exit    string
+	cancel  context.CancelFunc
 }
 
 // The child records actual OS signals, not nginx or Kubernetes behavior.
@@ -48,6 +48,7 @@ func newServeFixture(t *testing.T, respond func(int32, http.ResponseWriter, *htt
 func startServeFixture(t *testing.T, f *serveFixture) <-chan error {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
+	f.cancel = cancel
 	done := make(chan error, 1)
 	finished := make(chan struct{})
 	go func() {
@@ -79,120 +80,42 @@ func startServeFixture(t *testing.T, f *serveFixture) <-chan error {
 	}
 }
 
-func requireServeRevoked(t *testing.T, f *serveFixture, done <-chan error) {
-	t.Helper()
+func TestServeLeavesEstablishedAuthorityToControllerAndQuitsOnCancellation(t *testing.T) {
+	var observations atomic.Int32
+	f := newServeFixture(t, func(phase int32, w http.ResponseWriter, r *http.Request) {
+		observations.Add(1)
+		if phase > 0 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if r.URL.Path == "/app" {
+			json.NewEncoder(w).Encode(admittedApplication("serve"))
+		} else {
+			json.NewEncoder(w).Encode(admittedPVC())
+		}
+	})
+	done := startServeFixture(t, f)
+	f.phase.Store(1)
 	select {
 	case err := <-done:
-		if !errors.Is(err, errAdmissionRevoked) {
-			t.Fatalf("endpoint exit did not report observed revocation: %v", err)
+		t.Fatalf("established endpoint stopped without controller withdrawal: %v", err)
+	case <-time.After(1100 * time.Millisecond):
+	}
+	if got := observations.Load(); got != 2 {
+		t.Fatalf("established endpoint continued admission observations: %d", got)
+	}
+	f.cancel()
+	select {
+	case err := <-done:
+		if err != context.Canceled {
+			t.Fatalf("endpoint exit did not report cancellation: %v", err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("endpoint kept running after revocation")
+		t.Fatal("endpoint kept running after cancellation")
 	}
 	signal, err := os.ReadFile(f.quit)
 	if err != nil || string(signal) != "SIGQUIT\n" {
 		t.Fatalf("graceful quit not observed: %q %v", signal, err)
-	}
-}
-
-func TestServeRevocationStopsRunningProcess(t *testing.T) {
-	for _, reason := range []string{"stop", "claim ownership", "failed application with revoked PVC", "revoked application with failed PVC", "Kubernetes NotFound"} {
-		t.Run(reason, func(t *testing.T) {
-			f := newServeFixture(t, func(phase int32, w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/app" {
-					if phase > 0 && reason == "failed application with revoked PVC" {
-						w.WriteHeader(http.StatusServiceUnavailable)
-						return
-					}
-					app := admittedApplication("serve")
-					app.Status.State = "Starting"
-					if phase > 0 && (reason == "stop" || reason == "revoked application with failed PVC") {
-						app.Spec.Running = false
-					}
-					json.NewEncoder(w).Encode(app)
-					return
-				}
-				if phase > 0 && reason == "revoked application with failed PVC" {
-					w.WriteHeader(http.StatusServiceUnavailable)
-					return
-				}
-				if phase > 0 && reason == "Kubernetes NotFound" {
-					w.WriteHeader(http.StatusNotFound)
-					w.Write([]byte(`{"kind":"Status","apiVersion":"v1","reason":"NotFound","code":404}`))
-					return
-				}
-				pvc := admittedPVC()
-				if phase > 0 && (reason == "claim ownership" || reason == "failed application with revoked PVC") {
-					delete(pvc["metadata"].(map[string]any), "annotations")
-				}
-				json.NewEncoder(w).Encode(pvc)
-			})
-			done := startServeFixture(t, f)
-			f.phase.Store(1)
-			requireServeRevoked(t, f, done)
-		})
-	}
-}
-
-func TestServeRetainsSameProcessDuringUnavailableObservation(t *testing.T) {
-	for _, failure := range []string{"503", "timeout", "malformed", "incomplete identity", "proxy 404"} {
-		t.Run(failure, func(t *testing.T) {
-			var outageChecks atomic.Int32
-			twoCompleted := make(chan struct{})
-			f := newServeFixture(t, func(phase int32, w http.ResponseWriter, r *http.Request) {
-				if phase == 1 {
-					// Reaching the third application poll proves two full prior checks
-					// finished without cancelling or replacing the child process.
-					if r.URL.Path == "/app" && outageChecks.Add(1) == 3 {
-						close(twoCompleted)
-					}
-					switch failure {
-					case "503":
-						w.WriteHeader(http.StatusServiceUnavailable)
-					case "timeout":
-						<-r.Context().Done()
-					case "malformed":
-						w.Write([]byte("{"))
-					case "incomplete identity":
-						w.Write([]byte(`{"metadata":{}}`))
-					case "proxy 404":
-						http.NotFound(w, r)
-					}
-					return
-				}
-				if r.URL.Path == "/app" {
-					app := admittedApplication("serve")
-					if phase == 2 {
-						app.Spec.Running = false
-					}
-					json.NewEncoder(w).Encode(app)
-					return
-				}
-				json.NewEncoder(w).Encode(admittedPVC())
-			})
-			f.guard.client.Timeout = 100 * time.Millisecond
-			done := startServeFixture(t, f)
-			pid, err := os.ReadFile(f.started)
-			if err != nil {
-				t.Fatal(err)
-			}
-			f.phase.Store(1)
-			select {
-			case <-twoCompleted:
-			case err := <-done:
-				t.Fatalf("endpoint stopped during unavailable observation: %v", err)
-			case <-time.After(6 * time.Second):
-				t.Fatal("endpoint did not retry unavailable observations")
-			}
-			if current, err := os.ReadFile(f.started); err != nil || string(current) != string(pid) {
-				t.Fatalf("endpoint child replaced during outage: %q, was %q: %v", current, pid, err)
-			}
-			if _, err := os.Stat(f.quit); !os.IsNotExist(err) {
-				t.Fatalf("endpoint received SIGQUIT during outage: %v", err)
-			}
-			f.phase.Store(2)
-			requireServeRevoked(t, f, done)
-		})
 	}
 }
 
