@@ -592,7 +592,7 @@ For application recovery, use the consumer's reconstruction procedure and verify
 
 Starting condition: independently retained configuration, original primary credentials and a verified usable secondary for every declared repository. Supply a target cluster, fresh namespace/claim and capacity. Authorize interruption, accepted loss, final-write handling and retirement first. A second namespace on the same host is not provider-loss protection. Acquire the target package before interrupting the source; use its supported native transition, not an assumed downgrade path.
 
-For a reachable source, [prepare its chart-backed operations](#prepare-chart-backed-operations), stop consumer publication and finish/verify final secondary copies before the endpoint stop. Preserve logs and confirm current-generation drainage. For a lost source, enforce retirement independently, including a returning predecessor; unreachability and DNS changes do not fence it. If retirement cannot be established, do not activate the target.
+For a reachable source, [prepare its chart-backed operations](#prepare-chart-backed-operations), stop consumer publication and finish/verify final secondary copies before the endpoint stop. Preserve logs and confirm current-generation drainage. For a lost source, reconstruct from independently retained inputs without contacting it. The operator owns source isolation, production activation and handling a returning source, including disaster recovery, under the contract's [responsibility boundaries](https://github.com/bartlapp/bartl-app/blob/main/docs/application-contract.md#responsibility-boundaries) and [service authority and promotion](https://github.com/bartlapp/bartl-app/blob/main/docs/application-contract.md#service-authority-and-promotion). Unreachability and DNS changes do not isolate a source. If isolation is unresolved, keep production activation blocked; the target package neither discovers nor retires the predecessor nor proves its exclusion.
 
 For a new replacement target, resolve latest stable once while the source remains selected, check its supported input history and retain that target for the whole operation. Reuse a matching package entry; select an unused key only for a different artifact:
 
@@ -618,7 +618,7 @@ if [ -n "$MATCHING_PACKAGE" ]; then TARGET_PACKAGE="$MATCHING_PACKAGE"; fi
 
 ### Retire the reachable source
 
-This block operates a source already using the candidate API. For an older source, use its release-bound stop/removal interface and recorded chart, not this candidate's static chart or CR patch; preserve the same source directory and identities for the target preparation below. Skip source stop only for an already retired/lost source with independently enforced retirement. Final required copies must already be verified; stop ends active copies.
+This block operates a reachable source already using the candidate API. For an older source, use its release-bound stop/removal interface and recorded chart, not this candidate's static chart or CR patch; preserve the same source directory and identities for the target preparation below. For an already retired or lost source, skip these source commands; the operator handles source isolation independently. Final required copies from a reachable source must already be verified; stop ends active copies.
 
 ```bash
 export SOURCE_DEPLOYMENT="$DEPLOYMENT"
@@ -646,7 +646,7 @@ export SOURCE_DEPLOYMENT=restic
 export SOURCE_DIR="$WORK_DIR/clusters/cluster-1/applications/restic"
 ```
 
-Its `protected/` files must already be restored from independent custody. No source API connection is needed. These assignments replace the source-retirement block only when retirement is already independently enforced.
+Its `protected/` files must already be restored from independent custody. No source API connection is needed. These assignments select the retained local inputs in place of the reachable-source block; they do not establish source isolation.
 
 ### Prepare the target
 
@@ -775,7 +775,7 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret tls "$TLS_SECRET" \
   --cert="$INSTALL_DIR/tls/fullchain.pem" --key="$INSTALL_DIR/tls/key.pem"
 ```
 
-Skip that command for managed certificates. Source retirement must now be enforced. Point the authorized hostname to the target ingress, inspecting the existing RRset before changing it:
+Skip that command for managed certificates. For the following production-hostname routing and enabled-target-route sequence, the operator must first confirm source isolation; the package's reconstruction itself does not require predecessor access or exclusion proof. Point the authorized hostname to the target ingress, inspecting the existing RRset before changing it:
 
 ```bash
 kubectl --context "$KUBE_CONTEXT" -n kube-system get service traefik -o wide
