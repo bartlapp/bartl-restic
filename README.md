@@ -708,6 +708,14 @@ yq -i '(.services[strenv(INSTANCE)].repositories[] | select(.name == strenv(REPO
 
 Verify reader access to each selected history through [Recover from the secondary](#recover-from-the-secondary), using that binding and its protected reader files. The target block below consumes these retained choices unchanged. Keep replication configuration unchanged until this replacement finishes.
 
+If the source used proxy-specific per-repository `authSecret` overrides, its final old-chart operation must already be complete. Remove those obsolete target fields before rendering the new package; native authentication now uses the endpoint-level password file:
+
+```bash
+yq -i 'del(.services[strenv(INSTANCE)].repositories[].authSecret)' "$VALUES"
+```
+
+Keep the source's retained release configuration for any separately authorized source return; do not apply the new package's configuration through its old chart.
+
 ```bash
 {
 export DEPLOYMENT=restic-replacement
@@ -977,7 +985,9 @@ restic check
 
 Require native command success, the selected ID absent, intended retained points present and a successful integrity check. Do not continue through a failed command.
 
-Append-only is not immutable storage: it does not protect against host compromise, capacity exhaustion or malicious additions. A compromised client can add forged snapshots and timestamps. Do not blindly apply `--keep-last` or time-based retention to untrusted additions: even `--keep-within` is relative to the newest snapshot, not the administrator's clock. Review the [upstream append-only retention guidance](https://restic.readthedocs.io/en/stable/060_forget.html#security-considerations-in-append-only-mode) and select trusted retained history before deletion. This package neither chooses retention nor schedules destructive maintenance.
+Append-only is not immutable storage: it does not protect against host compromise, capacity exhaustion or malicious additions. A compromised client can add forged snapshots and timestamps and cause a count-based or newest-per-period retention policy to discard legitimate points.
+
+For policy-based deletion, [upstream recommends `forget --keep-within`](https://restic.readthedocs.io/en/stable/060_forget.html#security-considerations-in-append-only-mode), with a correct administrator system clock, so all snapshots within the chosen duration survive rather than only an attacker's newer points. The protection ends outside that duration: running `--keep-within 7d` eight days after the last good point can still remove all legitimate history. Select the retention window and inspect unexpected additions or timestamps before deletion; use `--dry-run` to review policy effects. This package neither chooses retention nor schedules destructive maintenance.
 
 ### Maintenance completion and interruption
 
