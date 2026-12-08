@@ -1072,7 +1072,7 @@ Keep version detection, both interface guards and package-entry selection unchan
 
 Live checks run on an explicitly authorized disposable Hetzner Linux host, not the workstation. Follow this README first to install the exact candidate with synthetic `alpha` and `beta` repositories, distinct keys, a real ingress hostname and independently issued TLS. Use Let's Encrypt staging with test-client-only trust. Provisioning, DNS, budget and final infrastructure disposal remain with the lab owner.
 
-On that host, with Node.js, kubectl, Helm, yq, OpenSSL and cmctl available, supply the already selected installation inputs:
+Run on the disposable K3s node with root access to its CRI socket, Node.js, kubectl, Helm, yq, OpenSSL and cmctl. The restart exercise uses the bundled `crictl` to stop the exact observed rest-server container; signalling PID 1 from inside its own namespace does not establish a process failure. Supply the already selected installation inputs:
 
 ```bash
 export BARTL_RESTIC_LAB=hetzner BARTL_RESTIC_DISPOSABLE=yes
@@ -1086,10 +1086,12 @@ export BARTL_RESTIC_HOST="$RESTIC_HOST" BARTL_RESTIC_TLS_SECRET="$TLS_SECRET"
 export BARTL_RESTIC_INPUTS="$INSTALL_DIR/protected/repositories"
 export CLIENT_CA_BUNDLE="$INSTALL_DIR/protected/ca.crt"
 # BARTL_RESTIC_CHART remains the exact retained candidate archive.
-node tests/native-lab.mjs
+node --test tests/native-lab.mjs
 ```
 
 The runner checks native authentication, isolation, append-only contents, locks, backup/recovery, backend access, actual certificate adoption during transfer, intentional stop, native termination, process restart during denied API observation, protected filesystem maintenance and retained-state reinstall. It uses only named probe resources and stdout, with no qualification ledger. Certificate renewal requires a cert-manager Certificate named like the TLS Secret; independently supplied TLS is also supported by the product, but use automated issuance for this renewal exercise. The installed image must match the candidate; substituting an old image does not qualify changed executable code.
+
+To repeat only the affected phase after a fixture correction, use Node's native selection, for example `node --test --test-name-pattern='observation and native maintenance' tests/native-lab.mjs`. Each invocation creates a distinct synthetic recovery point; it does not select an earlier run's fixture by a shared tag. Start with the endpoint Ready, and retain prior passing results only for unchanged product bytes and behavior.
 
 The endpoint is left stopped. For replication, explicitly start it, prepare a separate secondary through the ordinary recovery/replication recipes, and leave the selected copy schedule suspended while testing. Supply `BARTL_RESTIC_SECONDARY_NAMESPACE`, `BARTL_RESTIC_SECONDARY_APPLICATION`, `BARTL_RESTIC_SECONDARY_HOST` and `BARTL_RESTIC_SECONDARY_INPUTS` for that installation and `BARTL_RESTIC_COPY` from the primary declaration:
 

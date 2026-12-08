@@ -2,10 +2,11 @@
 // Run on the explicitly authorized disposable Linux lab, after the README install.
 // This exercises existing synthetic alpha/beta repositories; it provisions no infrastructure.
 import assert from 'node:assert/strict';
+import {test} from 'node:test';
 import {spawn, spawnSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
-import {createHash} from 'node:crypto';
+import {createHash, randomBytes} from 'node:crypto';
 
 const required = name => { const value = process.env[name]; assert(value, `Supply ${name}`); return value; };
 assert.equal(process.platform, 'linux', 'Live checks run on the disposable lab, not the workstation');
@@ -23,6 +24,7 @@ const caFile = resolve(required('CLIENT_CA_BUNDLE'));
 const tlsSecret = required('BARTL_RESTIC_TLS_SECRET');
 const nativeImage = 'docker.io/restic/restic:0.19.1@sha256:08916bcda4a4435f9d9828ebb4e91bb7ada3d2c8a53699788930e0ae1bd4fa67';
 const client = 'native-restic-probe';
+const runTag = 'native-lab-'+randomBytes(6).toString('hex');
 const kargs = ['--kubeconfig', kubeconfig, '--context', context, '-n', namespace];
 const q = value => `'${String(value).replaceAll("'", "'\\''")}'`;
 function run(binary, args, {input, failure = false, timeout = 600000} = {}) {
@@ -148,13 +150,16 @@ try {
   exec('curl', `printf %s ${q(lockBody)} > /work/lock`);
   for (const method of ['POST','DELETE']) assert.equal(curl('alpha',`-X ${method} ${method==='POST'?'--data-binary @/work/lock':''} --output /dev/null --write-out '%{http_code}'`,`/alpha/locks/${lock}`).stdout,'200');
   exec('restic','mkdir /work/input; dd if=/dev/urandom of=/work/input/payload bs=1048576 count=64');
-  restic('alpha', 'backup /work/input --host native-lab --tag retained');
-  const kept = points('alpha').find(s=>s.tags?.includes('retained'));
+  restic('alpha', `backup /work/input --host native-lab --tag ${runTag}-retained`);
+  const kept = points('alpha').find(s=>s.tags?.includes(runTag+'-retained'));
   assert(kept);
   restic('alpha', `restore ${kept.id} --target /work/restore`);
   exec('restic','cmp /work/input/payload /work/restore/work/input/payload');
   assert.equal(restic('alpha','list locks').stdout.trim(),'');
-  const pack = restic('alpha','list packs').stdout.trim().split(/\s+/)[0];
+  const packs = JSON.parse(curl('alpha', "--fail --header 'Accept: application/vnd.x.restic.rest.v2'", '/alpha/data/').stdout);
+  const transferPack = packs.filter(p=>/^[a-f0-9]{64}$/.test(p.name) && p.size >= 8*1024*1024).sort((a,b)=>a.size-b.size)[0];
+  assert(transferPack, 'Need a substantial native pack for active-transfer checks');
+  const pack = transferPack.name;
   assert.match(pack,/^[a-f0-9]{64}$/);
   for (const path of [`/alpha/data/${pack}`,`/alpha/snapshots/${kept.id}`,'/alpha/config']) {
     assert.equal(curl('alpha',"-X DELETE --output /dev/null --write-out '%{http_code}'",path).stdout,'403');
@@ -173,6 +178,9 @@ try {
   assert.match(direct.stderr,/401/);
   pass('backend NetworkPolicy and native authentication on the admitted ingress path');
 
+  let phaseError;
+  await test('certificate renewal and transfer drainage', async () => {
+  try {
   const identity = get('resticapplication',application).status.operation;
   const t = startTransfer(pack,'renewal'); await transferActive(t,'renewal');
   await renew();
@@ -197,6 +205,15 @@ try {
   assert.notEqual(curl('alpha','--fail --max-time 10','/alpha/config',{failure:true}).code,0);
   pass('actual native process termination and access withdrawal during transfer');
   await running(true);
+  } catch (error) {
+    phaseError = error;
+    throw error;
+  }
+  });
+  if (phaseError) throw phaseError;
+
+  await test('observation and native maintenance', async () => {
+  await state('Ready');
 
   const bindingName = application+'-controller';
   restoreSubjects = get('rolebinding',bindingName).subjects;
@@ -204,12 +221,18 @@ try {
   await until('controller actually denied observation',()=> /forbidden/i.test(k(['logs','deployment/'+bindingName,'--tail=30'],{failure:true}).stdout));
   const before = endpointPods()[0];
   const count = before.status.containerStatuses.find(s=>s.name==='rest-server').restartCount;
-  k(['exec',before.metadata.name,'--','/bin/sh','-c','kill -KILL 1'],{failure:true});
+  // Signal namespace PID 1 from the host runtime, not from inside its namespace.
+  const containerID = before.status.containerStatuses.find(s=>s.name==='rest-server').containerID;
+  assert.match(containerID, /^containerd:\/\/[a-f0-9]+$/);
+  run('crictl', ['--runtime-endpoint', 'unix:///run/k3s/containerd/containerd.sock',
+    'stop', '--timeout', '1', containerID.slice('containerd://'.length)]);
   await until('native container restart without controller observation',()=>{
     const p=get('pod',before.metadata.name); const s=p.status.containerStatuses?.find(s=>s.name==='rest-server');
     return s?.ready && s.restartCount>count;
   });
-  assert.equal(curl('alpha','--output /dev/null --write-out "%{http_code}"','/alpha/config').stdout,'200');
+  // Pod readiness precedes EndpointSlice and ingress convergence.
+  await until('authenticated ingress after native restart', () =>
+    curl('alpha','--max-time 10 --output /dev/null --write-out "%{http_code}"','/alpha/config',{failure:true}).stdout === '200');
   k(['patch','resticapplication',application,'--type=merge','-p','{"spec":{"running":false}}']);
   const pending=get('resticapplication',application);
   assert.notEqual(pending.status.observedGeneration,pending.metadata.generation);
@@ -219,8 +242,8 @@ try {
   await running(true);
 
   exec('restic',"printf 'disposable point\n' > /work/input/marker");
-  restic('alpha','backup /work/input --host native-lab --tag disposable');
-  const disposable=points('alpha').find(s=>s.tags?.includes('disposable'));
+  restic('alpha',`backup /work/input --host native-lab --tag ${runTag}-disposable`);
+  const disposable=points('alpha').find(s=>s.tags?.includes(runTag+'-disposable'));
   assert(disposable && disposable.id!==kept.id);
   assert.notEqual(restic('alpha',`forget ${disposable.id}`,{failure:true}).code,0);
   assert(points('alpha').some(s=>s.id===disposable.id));
@@ -255,10 +278,11 @@ try {
   assert.equal(JSON.parse(restic('alpha','cat config').stdout).id,repositoryID);
   restic('alpha',`restore ${kept.id} --target /work/reinstalled`);
   exec('restic','cmp /work/input/payload /work/reinstalled/work/input/payload');
-  restic('alpha','backup /work/input --host native-lab --tag after-reinstall');
-  assert(points('alpha').some(s=>s.tags?.includes('after-reinstall')));
+  restic('alpha',`backup /work/input --host native-lab --tag ${runTag}-after-reinstall`);
+  assert(points('alpha').some(s=>s.tags?.includes(runTag+'-after-reinstall')));
   pass('confirmed removal, retained-state reinstall, old-point recovery and new backup');
   await stopped();
+  });
 } finally {
   if (restoreSubjects) k(['patch','rolebinding',application+'-controller','--type=merge','-p',JSON.stringify({subjects:restoreSubjects})],{failure:true});
   if (transfer && !transfer.ended) transfer.child.kill('SIGTERM');
