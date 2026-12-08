@@ -188,8 +188,8 @@ mkdir -p "$directory"
   for key in password restPassword; do
     openssl rand -hex 32 | tr -d '\n' > "$directory/$key"
   done
-  yq -er '.backup.providers[strenv(INSTANCE)].repositories[strenv(REPOSITORY)].username' \
-    "$INSTALL_DIR/restic-connections.yaml" > "$directory/username"
+  printf '%s' "$(yq -er '.backup.providers[strenv(INSTANCE)].repositories[strenv(REPOSITORY)].username' \
+    "$INSTALL_DIR/restic-connections.yaml")" > "$directory/username"
 )
 htpasswd -iB "$INSTALL_DIR/protected/htpasswd" "$(cat "$directory/username")" < "$directory/restPassword"
 KEY=$(yq -er '.backup.providers[strenv(INSTANCE)].repositories[strenv(REPOSITORY)].passwordSecret' "$INSTALL_DIR/restic-connections.yaml")
@@ -796,7 +796,7 @@ while IFS= read -r REPOSITORY; do
   mkdir "$directory"
   source_directory="$SOURCE_DIR/protected/repositories/$REPOSITORY"
   cp "$source_directory/password" "$directory/password"
-  printf '%s\n' "$REPOSITORY" > "$directory/username"
+  printf '%s' "$REPOSITORY" > "$directory/username"
   if [ -f "$source_directory/restPassword" ]; then
     cp "$source_directory/restPassword" "$directory/restPassword"
   else

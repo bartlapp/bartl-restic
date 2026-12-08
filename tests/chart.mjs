@@ -3,6 +3,9 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
+import {mkdtempSync, readFileSync, writeFileSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 
 const chart = process.env.RESTIC_CHART || fileURLToPath(new URL('../chart', import.meta.url));
 const helm = process.env.HELM || 'helm';
@@ -128,6 +131,24 @@ check('repositories derive native private usernames and independent encryption k
     assert.deepEqual(binding, {encryption: {secretName: repo.passwordSecret}});
     assert.deepEqual(d.credentials.requirements.restic.repositories[repo.name].encryption.keys, ['password']);
   }
+});
+check('operator username handoffs preserve exact native bytes without a newline', () => {
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const generated = readme.match(/printf '%s' "\$\(yq -er [\s\S]*?\)" > "\$directory\/username"/)?.[0];
+  const recovered = readme.match(/printf '%s' "\$REPOSITORY" > "\$directory\/username"/)?.[0];
+  assert(generated && recovered, 'exercise both documented username writers');
+  const directory = mkdtempSync(join(tmpdir(), 'restic-native-username-'));
+  try {
+    const v = base(); selected(v).repositories = [{name: 'keycloak'}];
+    writeFileSync(join(directory, 'restic-connections.yaml'), JSON.stringify(declaration(v)));
+    for (const script of [generated, recovered]) {
+      const result = spawnSync('bash', ['-ec', script], {
+        encoding: 'utf8', env: {...process.env, INSTANCE: 'restic', REPOSITORY: 'keycloak', INSTALL_DIR: directory, directory},
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(readFileSync(join(directory, 'username'), 'utf8'), 'keycloak');
+    }
+  } finally { rmSync(directory, {recursive: true, force: true}); }
 });
 check('reserved native REST path components cannot name repositories', () => {
   for (const name of ['config', 'data', 'index', 'keys', 'locks', 'snapshots']) {
