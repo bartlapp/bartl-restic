@@ -92,7 +92,7 @@ secrets.push(credentials.password);
 for (const repo of ['alpha', 'beta']) for (const role of roles) {
   credentials[`${repo}-${role}`] = randomBytes(24).toString('hex'); secrets.push(credentials[`${repo}-${role}`]);
 }
-const service = { hostname: host, ingress: { enabled: false }, tls: { managed: false },
+const service = { hostname: host, ingress: { enabled: false },
   image: process.env.BARTL_RESTIC_IMAGE, existingClaim: 'repositories', tlsSecret: 'repository-tls', repositories: [
   { name: 'alpha', authSecret: 'alpha-auth', passwordSecret: 'repository-key' }, { name: 'beta', authSecret: 'beta-auth', passwordSecret: 'repository-key' },
 ] };

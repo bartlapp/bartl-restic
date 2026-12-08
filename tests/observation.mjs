@@ -156,7 +156,7 @@ try {
   secret('primary-auth', { htpasswd: auth.join('\n') + '\n' }); secret('primary-key', { password });
   secret('primary-tls', { 'tls.crt': readFileSync(join(privateDir, 'tls.crt'), 'utf8'), 'tls.key': readFileSync(join(privateDir, 'tls.key'), 'utf8') }, 'kubernetes.io/tls');
   apply({ apiVersion: 'v1', kind: 'PersistentVolumeClaim', metadata: { name: 'primary-data' }, spec: { accessModes: ['ReadWriteOnce'], resources: { requests: { storage: '3Gi' } } } });
-  const resticService = { image: process.env.BARTL_RESTIC_IMAGE, hostname: host('primary'), ingress: { enabled: false }, tls: { managed: false },
+  const resticService = { image: process.env.BARTL_RESTIC_IMAGE, hostname: host('primary'), ingress: { enabled: false },
     existingClaim: 'primary-data', tlsSecret: 'primary-tls', repositories: [{ name: 'alpha', authSecret: 'primary-auth', passwordSecret: 'primary-key' }] };
   const valuesPath = join(privateDir, 'values.json');
   writeFileSync(valuesPath, JSON.stringify({ installation: namespace, services: { restic: resticService } }), { mode: 0o600 });

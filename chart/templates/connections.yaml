@@ -4,7 +4,6 @@
 {{- $repositories := dict }}
 {{- $bindings := dict "tls" (dict "secretName" $service.tlsSecret) "repositories" dict }}
 {{- $tlsSources := list "external" "recovered" }}
-{{- if $service.tls.managed }}{{- $tlsSources = list "cert-manager" }}{{- end }}
 {{- $requirements := dict "tls" (dict "sources" $tlsSources "keys" (list "tls.crt" "tls.key") "requiredFor" (list "httpsEndpoint")) "repositories" dict }}
 {{- range $service.repositories }}
   {{- $adminSecret := printf "%s-repository-admin" .name }}
@@ -34,7 +33,6 @@ services:
       https:
         url: {{ printf "https://%s" $service.hostname | quote }}
         hostname: {{ $service.hostname | quote }}
-        tlsManaged: {{ $service.tls.managed }}
         ingressEnabled: {{ $service.ingress.enabled }}
 backup:
   providers:

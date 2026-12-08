@@ -174,7 +174,7 @@ try {
   const installationValues = {};
   for (const name of ['primary', 'secondary']) {
     const values = { image: process.env.BARTL_RESTIC_IMAGE, hostname: endpoints[name].host,
-      ingress: { enabled: false }, tls: { managed: false }, existingClaim: `${name}-data`, tlsSecret: `${name}-tls`,
+      ingress: { enabled: false }, existingClaim: `${name}-data`, tlsSecret: `${name}-tls`,
       repositories: [{ name: 'alpha', authSecret: `${name}-auth`, passwordSecret: `${name}-key` }] };
     if (name === 'secondary') values.repositories[0].recovery = { host: endpoints.primary.host, repository: 'alpha', credentialsSecret: 'primary-reader' };
     installationValues[name] = values;

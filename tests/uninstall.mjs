@@ -280,7 +280,7 @@ try {
   const service = { existingClaim: 'fixture-data', tlsSecret: 'fixture-tls',
     repositories: [{ name: 'alpha', authSecret: 'fixture-auth', passwordSecret: 'fixture-key' }] };
   writeFileSync(join(privateDir, 'values.json'), JSON.stringify({ installation: namespace, services: { restic: {
-    ...service, hostname, ingress: { enabled: false }, tls: { managed: false },
+    ...service, hostname, ingress: { enabled: false },
   } } }), { mode: 0o600 });
   install();
   await state('Ready');

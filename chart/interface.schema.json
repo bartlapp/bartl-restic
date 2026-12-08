@@ -126,19 +126,6 @@
           "maxLength": 253,
           "pattern": "^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$"
         },
-        "tls": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "managed": {
-              "type": "boolean"
-            },
-            "acmeServer": {
-              "type": "string",
-              "pattern": "^https://[^ ]+$"
-            }
-          }
-        },
         "ingress": {
           "type": "object",
           "additionalProperties": false,

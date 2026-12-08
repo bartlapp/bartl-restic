@@ -115,7 +115,7 @@ function install(name, values) {
   precreateApplication({command, chart: process.env.BARTL_RESTIC_CHART || join(root, 'chart'), release: name, namespace, valuesFile: path});
   command('helm', ['upgrade', '--install', name, process.env.BARTL_RESTIC_CHART || join(root, 'chart'), '--namespace', namespace, '-f', path, '--server-side=false', '--reset-values', '--wait=legacy', '--timeout', '5m'], { timeout: 330000 });
 }
-const baseValues = (name, recovery) => ({ image, hostname: host(name), ingress: { enabled: false }, tls: { managed: false },
+const baseValues = (name, recovery) => ({ image, hostname: host(name), ingress: { enabled: false },
   existingClaim: `${name}-data`, tlsSecret: `${name}-tls`, repositories: ['alpha', 'beta'].map(repository => ({
   name: repository, authSecret: `${name}-auth`, passwordSecret: `${name}-key`, ...(recovery ? { recovery: { host: host('secondary'), repository, credentialsSecret: 'secondary-reader' } } : {}) })) });
 let caText;

@@ -1,9 +1,6 @@
 image: ghcr.io/bartlapp/bartl-restic-controller@sha256:b5965f421177d05ad0cdaaa2914697a832beeca9a0ebb457a8c67a18ead112b9
 existingClaim: repository
 tlsSecret: repository-tls
-tls:
-  managed: true
-  acmeServer: https://acme-v02.api.letsencrypt.org/directory
 ingress:
   enabled: true
   entryPoint: websecure

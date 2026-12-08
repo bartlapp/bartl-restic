@@ -55,10 +55,10 @@ check('sparse shared configuration runs idle without repository credential depen
   const d = declaration(v);
   assert.deepEqual(d.backup.providers.restic.repositories, {});
   assert.deepEqual(d.credentials.bindings.restic.repositories, {});
-  assert.deepEqual(d.services.restic.endpoints.https, {url: 'https://restic.acme.example', hostname: 'restic.acme.example', tlsManaged: true, ingressEnabled: true});
+  assert.deepEqual(d.services.restic.endpoints.https, {url: 'https://restic.acme.example', hostname: 'restic.acme.example', ingressEnabled: true});
 });
 check('custom selected instance preserves false and inherited map siblings', () => {
-  const v = base(); v.instance = 'archive'; v.services = {restic: {bad: true}, archive: {existingClaim: 'archive-data', tlsSecret: 'archive-tls', ingress: {enabled: false}, tls: {managed: false}}};
+  const v = base(); v.instance = 'archive'; v.services = {restic: {bad: true}, archive: {existingClaim: 'archive-data', tlsSecret: 'archive-tls', ingress: {enabled: false}}};
   const {spec, docs} = deployment(v);
   assert.equal(spec.existingClaim, 'archive-data'); assert.equal(spec.tlsSecret, 'archive-tls');
   assert.equal(docs.some(d => ['Certificate', 'Issuer', 'IngressRouteTCP'].includes(d.kind)), false);
@@ -72,7 +72,6 @@ check('hostname override and removal share one derivation across declarations an
   const v = base(); selected(v).hostname = 'archive.example'; v.dns.root = 'changed.example';
   for (const host of ['archive.example', 'restic.changed.example']) {
     const {docs} = deployment(v);
-    assert.deepEqual(docs.find(d => d.kind === 'Certificate').spec.dnsNames, [host]);
     assert.equal(docs.find(d => d.kind === 'IngressRouteTCP').spec.routes[0].match, `HostSNI(\`${host}\`)`);
     assert.equal(declaration(v).services.restic.endpoints.https.hostname, host);
     delete selected(v).hostname;
@@ -80,22 +79,35 @@ check('hostname override and removal share one derivation across declarations an
   delete v.dns; rejects(v); rejects(v, {mode: 'connections'});
   selected(v).hostname = 'explicit.example'; deployment(v); declaration(v);
 });
-check('managed certificates and TLS passthrough preserve native endpoint TLS', () => {
-  const v = base(); selected(v).tls = {acmeServer: 'https://acme-staging-v02.api.letsencrypt.org/directory'};
+check('supplied TLS binding and hostname remain available without ingress', () => {
+  const v = base(); selected(v).tlsSecret = 'supplied-tls';
   selected(v).ingress = {entryPoint: 'backupsecure'};
-  let {docs} = deployment(v);
-  const route = docs.find(d => d.kind === 'IngressRouteTCP');
-  assert.deepEqual(route.spec.entryPoints, ['backupsecure']); assert.deepEqual(route.spec.tls, {passthrough: true});
-  assert.equal(route.spec.routes[0].services[0].port, 443);
-  const issuer = docs.find(d => d.kind === 'Issuer');
-  assert.equal(issuer.spec.acme.server, selected(v).tls.acmeServer);
-  assert.deepEqual(declaration(v).credentials.requirements.restic.tls.sources, ['cert-manager']);
-  selected(v).ingress.enabled = false;
-  docs = deployment(v).docs;
-  assert.equal(docs.some(d => d.kind === 'IngressRouteTCP'), false); assert.ok(docs.find(d => d.kind === 'Certificate'));
-  selected(v).tls.managed = false; selected(v).ingress.enabled = true;
-  docs = deployment(v).docs;
-  assert.equal(docs.some(d => ['Certificate', 'Issuer'].includes(d.kind)), false); assert.ok(docs.find(d => d.kind === 'IngressRouteTCP'));
+  for (const enabled of [true, false]) {
+    selected(v).ingress.enabled = enabled;
+    const {spec, docs} = deployment(v);
+    assert.equal(spec.tlsSecret, 'supplied-tls');
+    assert.equal(docs.some(d => ['Certificate', 'Issuer', 'ClusterIssuer', 'Secret'].includes(d.kind)), false);
+    const route = docs.find(d => d.kind === 'IngressRouteTCP');
+    if (enabled) {
+      assert.deepEqual(route.spec.entryPoints, ['backupsecure']);
+      assert.deepEqual(route.spec.tls, {passthrough: true});
+      assert.equal(route.spec.routes[0].services[0].port, 443);
+    } else assert.equal(route, undefined);
+    const d = declaration(v);
+    assert.deepEqual(d.credentials.bindings.restic.tls, {secretName: spec.tlsSecret});
+    assert.deepEqual(d.credentials.requirements.restic.tls, {
+      sources: ['external', 'recovered'], keys: ['tls.crt', 'tls.key'], requiredFor: ['httpsEndpoint'],
+    });
+    assert.equal(d.services.restic.endpoints.https.hostname, 'restic.acme.example');
+    assert.equal(d.services.restic.endpoints.https.ingressEnabled, enabled);
+    assert.equal(Object.hasOwn(d.services.restic.endpoints.https, 'tlsManaged'), false);
+  }
+});
+check('obsolete issuance inputs are rejected rather than ignored', () => {
+  for (const tls of [{}, {managed: true}, {managed: false}, {acmeServer: 'https://acme.example/directory'}]) {
+    const v = base(); selected(v).tls = tls;
+    rejects(v); rejects(v, {mode: 'connections'});
+  }
 });
 check('two explicit repositories derive independent runtime bindings and public URLs', () => {
   const v = base(); selected(v).repositories = [{name: 'keycloak'}, {name: 'paperless', authSecret: 'records-auth', passwordSecret: 'records-key'}];
@@ -143,7 +155,7 @@ check('deployment selection applies only static operation configuration across m
   const v = base();
   v.services = {
     restic: {bad: 'not selected'},
-    archive: {ingress: {enabled: true, entryPoint: 'private'}, tls: {managed: false}, repositories: [{name: 'records'}]},
+    archive: {ingress: {enabled: true, entryPoint: 'private'}, repositories: [{name: 'records'}]},
   };
   v.deployment = 'archive-replacement';
   v.deployments = {

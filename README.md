@@ -19,7 +19,7 @@ Use the [operator tools](https://github.com/bartlapp/bartl-app/blob/main/docs/op
 
 Start with its version-1 installation record, complete resource references and retained cluster access. Base or the cluster administrator supplies these; do not initialize another record or merely add a version field to an old one. No company tooling, password store or other Bartl service is required.
 
-This maintained procedure requires `ResticApplication` `v1alpha2` and CR-owned `spec.running`. It targets rest-server 0.14.0, nginx 1.28.0 and Restic 0.19.1, with immutable runtime image references. New installations resolve the latest stable chart through Helm; use the procedure and release record matching the resolved version, not a default-branch procedure for another API. A stable release providing this interface is a prerequisite for continuing below; do not substitute a prerelease silently.
+This maintained procedure requires `ResticApplication` `v1alpha2`, CR-owned `spec.running` and a Secret-only TLS interface without chart-owned issuance. It targets rest-server 0.14.0, nginx 1.28.0 and Restic 0.19.1, with immutable runtime image references. New installations resolve the latest stable chart through Helm; older resolved releases use their matching prior procedure, not these instructions. A stable release providing these interfaces is a prerequisite for continuing below; do not substitute a prerelease silently.
 
 Use direnv-hooked Bash and the prepared cluster directory. For an external cluster, use the shared [supplied cluster access](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#use-supplied-cluster-access) procedure; no Hetzner machine fields are needed.
 
@@ -44,6 +44,12 @@ yq -e '.spec.versions[] | select(.name == "v1alpha2" and .served == true) |
   .schema.openAPIV3Schema.properties.spec.properties.running.type == "boolean"' \
   "$CHART_STAGE/bartl-restic/crds/resticapplications.yaml" >/dev/null || {
   printf '%s\n' 'Stop: latest stable does not provide the lifecycle interface required by this procedure. Use its matching procedure; stable delivery of the maintained interface is required to continue here.' >&2
+  exit 1
+}
+jq -e '.definitions.service.properties |
+  type == "object" and has("tlsSecret") and (has("tls") | not)' \
+  "$CHART_STAGE/bartl-restic/interface.schema.json" >/dev/null || {
+  printf '%s\n' 'Stop: latest stable does not provide the required Secret-only TLS interface. Use its matching prior procedure; do not continue with these instructions.' >&2
   exit 1
 }
 ```
@@ -96,7 +102,7 @@ cd "$DEPLOYMENT_DIR"
 }
 ```
 
-For an idle endpoint, set the selected service's repositories to [] instead; skip repository credentials and file-round-trip acceptance. Idle endpoints serve trusted TLS with HTTP 404. To override hostname, claim, TLS or routing, set the [service inputs](#helm-inputs-and-connections) before rendering. External certificates require tls.managed: false throughout subsequent operations.
+For an idle endpoint, set the selected service's repositories to [] instead; skip repository credentials and file-round-trip acceptance. Idle endpoints serve trusted TLS with HTTP 404. To override hostname, claim, TLS Secret or routing, set the [service inputs](#helm-inputs-and-connections) before rendering.
 
 Wait for the next prompt: the selector loads the recorded deployment and normalized `CHART` path. The grouped setup above records choices and enters their directory before direnv reloads. Render the package's nonsecret declarations:
 
@@ -145,9 +151,20 @@ dig @1.1.1.1 +short "$RESTIC_HOST" A
 dig @8.8.8.8 +short "$RESTIC_HOST" A
 ```
 
-Create the authorized A record at your DNS provider; inspect ownership before changing an existing record and correct conflicting AAAA records. Require authoritative and public answers reaching this ingress before certificate issuance. The package creates an ACME Issuer/Certificate by default; cert-manager renews it. Traefik passes TLS through to nginx, which owns repository authentication.
+Create the authorized A record at your DNS provider; inspect ownership before changing an existing record and correct conflicting AAAA records. Require authoritative and public answers reaching this ingress before HTTPS acceptance. Traefik passes TLS through to nginx, which owns repository authentication.
 
-For external TLS only, supply its certificate/key and create the declared Secret. Keep external ownership in the service settings:
+### Prepare the endpoint certificate
+
+The namespace must exist. In the workstation shell, retain `KUBE_CONTEXT`, `NS` and the rendered `TLS_SECRET`, and set the application hostname:
+
+```bash
+export TLS_HOST="$RESTIC_HOST"
+export KUBE_CONTEXT NS TLS_SECRET
+```
+
+For automated issuance, follow Base's [DNS-01 cluster preparation](https://github.com/bartlapp/base-k3s/blob/main/docs/k3s.md#prepare-dns-01-issuance) once per cluster, then [prepare an application certificate](https://github.com/bartlapp/base-k3s/blob/main/docs/k3s.md#prepare-an-application-certificate) with these shell inputs. Continue only after its Certificate is Ready and the declared TLS Secret exists in this namespace. Issuance does not require enabling application ingress.
+
+Alternatively, supply an independently issued certificate/key covering `TLS_HOST` and create the declared Secret below. This path does not require cert-manager:
 
 ```bash
 kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret tls "$TLS_SECRET" \
@@ -243,9 +260,6 @@ Install without resetting the precreated intent:
 ```bash
 helm install "$RELEASE" "$CHART" --server-side=false --kube-context "$KUBE_CONTEXT" -n "$NS" -f "$VALUES" \
   --set-string deployment="$DEPLOYMENT" --wait=legacy --timeout=5m
-if yq -e '.services[strenv(INSTANCE)].endpoints.https.tlsManaged' "$INSTALL_DIR/restic-connections.yaml" >/dev/null; then
-  kubectl --context "$KUBE_CONTEXT" -n "$NS" wait "certificate/$TLS_SECRET" --for=condition=Ready --timeout=10m
-fi
 if [ "$INITIAL_RUNNING" = true ]; then CONDITION=Ready; else CONDITION=Stopped; fi
 kubectl --context "$KUBE_CONTEXT" -n "$NS" wait resticapplication/backup-restic --for="condition=$CONDITION" --timeout=30m
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get resticapplication/backup-restic -o json | \
@@ -255,7 +269,7 @@ if [ "$INITIAL_RUNNING" = true ]; then
   JOB=$(kubectl --context "$KUBE_CONTEXT" -n "$NS" get resticapplication/backup-restic -o jsonpath='{.status.operation.jobName}')
   kubectl --context "$KUBE_CONTEXT" -n "$NS" logs "job/$JOB"
 fi
-kubectl --context "$KUBE_CONTEXT" -n "$NS" get pods,service,certificate
+kubectl --context "$KUBE_CONTEXT" -n "$NS" get pods,service
 ```
 
 Helm waits for controller infrastructure, not application acceptance. Native condition waits check the condition's observed generation against the live object; the JSON check also checks current-generation acknowledgement. An initially stopped endpoint must have no executing endpoint/lifecycle/copy Pods; perform HTTPS/repository acceptance after explicit start. For running endpoints require current-generation Ready and trusted HTTPS. For an idle endpoint, check HTTP 404 without disabling certificate verification:
@@ -263,6 +277,12 @@ Helm waits for controller infrastructure, not application acceptance. Native con
 ```bash
 curl --silent --show-error -o /dev/null -w '%{http_code}\n' "https://$RESTIC_HOST/"
 ```
+
+### Certificate renewal
+
+Keep the certificate and Secret renewed through their external owner. Restic includes the TLS Secret's resource version in its admission input hash. After successful admission, a Secret update automatically withdraws access, drains the endpoint and native copy work, and runs native repository checks before starting the endpoint again. Renewal therefore interrupts repository access and can interrupt client or copy operations; this is not nginx hot reload. Monitor application Ready and verify trusted HTTPS after renewal.
+
+A TLS Secret update during an already admitted native lifecycle operation instead fails that operation and leaves the target stopped; ordinary stop/start does not clear this failure. Inspect diagnostics and [replace the failed target](#replace-an-endpoint-on-fresh-storage) rather than replaying native work.
 
 ### Verify repository access from a client
 
@@ -312,7 +332,7 @@ Keep `installation.yaml` and the deployment selector. Protect the following file
 | `protected/repositories/<name>/password` | Instance-wide repository encryption key; native workers and scoped consumers. |
 | `protected/repositories/<name>/{htpasswd,writer.restPassword,reader.restPassword,admin.restPassword}` | Instance-wide authentication; retain the existing hashes. Admin authority stays with endpoint maintenance. |
 | `protected/ca.crt` | Trust bundle used by native clients and credential Secrets. |
-| `tls/{fullchain.pem,key.pem}` | Deployment TLS inputs when external certificates are selected; managed certificates are issued on the target. |
+| `tls/{fullchain.pem,key.pem}` | Independently supplied deployment certificate/key, when used instead of target-side issuance. |
 | `protected/credentials/<secretName>/{username,restPassword,password,ca.crt}` | Instance-wide supplied recovery-reader or replication-writer inputs, keyed by the retained Secret name. |
 
 Materialize supplied recovery-reader and replication-writer files at `protected/credentials/<secretName>/`, where `<secretName>` is the existing repository recovery or copy destination `credentialsSecret`. Retrieve all four files from independent custody before creating the runtime Secret; do not infer one endpoint's credentials from another. Retrieve the original repository keys/passwords before replacement or reinstall; never regenerate them to make a missing input disappear. Keep chart caches, rendered declarations, logs and plaintext files out of Git. Retain temporary receipts needed by an active operation, not a permanent installation success log.
@@ -592,6 +612,8 @@ For application recovery, use the consumer's reconstruction procedure and verify
 
 Starting condition: independently retained configuration, original primary credentials and a verified usable secondary for every declared repository. Supply a target cluster, fresh namespace/claim and capacity. Authorize interruption, accepted loss, final-write handling and retirement first. A second namespace on the same host is not provider-loss protection. Acquire the target package before interrupting the source; use its supported native transition, not an assumed downgrade path.
 
+Keep the source's recorded chart and TLS settings through its final chart-backed operation. The target preparation below retains legacy TLS settings separately before removing the obsolete field from the shared service configuration; it does not change the source's issuer or certificate.
+
 For a reachable source, [prepare its chart-backed operations](#prepare-chart-backed-operations), stop consumer publication and finish/verify final secondary copies before the endpoint stop. Preserve logs and confirm current-generation drainage. For a lost source, reconstruct from independently retained inputs without contacting it. The operator owns source isolation, production activation and handling a returning source, including disaster recovery, under the contract's [responsibility boundaries](https://github.com/bartlapp/bartl-app/blob/main/docs/application-contract.md#responsibility-boundaries) and [service authority and promotion](https://github.com/bartlapp/bartl-app/blob/main/docs/application-contract.md#service-authority-and-promotion). Unreachability and DNS changes do not isolate a source. If isolation is unresolved, keep production activation blocked; the target package neither discovers nor retires the predecessor nor proves its exclusion.
 
 For a new replacement target, resolve latest stable once while the source remains selected, check its supported input history and retain that target for the whole operation. Reuse a matching package entry; select an unused key only for a different artifact:
@@ -610,6 +632,12 @@ yq -e '.spec.versions[] | select(.name == "v1alpha2" and .served == true) |
   printf '%s\n' 'Stop: target stable does not provide the required lifecycle interface. Use its matching procedure; do not interrupt the source.' >&2
   exit 1
 }
+jq -e '.definitions.service.properties |
+  type == "object" and has("tlsSecret") and (has("tls") | not)' \
+  "$TARGET_STAGE/bartl-restic/interface.schema.json" >/dev/null || {
+  printf '%s\n' 'Stop: target stable does not provide the required Secret-only TLS interface. Use its matching prior procedure; do not interrupt the source.' >&2
+  exit 1
+}
 MATCHING_PACKAGE=$(yq -o=json '.packages // {}' "$VALUES" |
   jq -r --arg version "$TARGET_VERSION" '[to_entries[] |
     select(.value.chart == "oci://ghcr.io/bartlapp/bartl-restic" and .value.version == $version) | .key][0] // empty')
@@ -618,7 +646,7 @@ if [ -n "$MATCHING_PACKAGE" ]; then TARGET_PACKAGE="$MATCHING_PACKAGE"; fi
 
 ### Retire the reachable source
 
-This block operates a reachable source already using the candidate API. For an older source, use its release-bound stop/removal interface and recorded chart, not this candidate's static chart or CR patch; preserve the same source directory and identities for the target preparation below. For an already retired or lost source, skip these source commands; the operator handles source isolation independently. Final required copies from a reachable source must already be verified; stop ends active copies.
+This block operates a reachable source already using the required lifecycle API. For an older source, use its release-bound stop/removal interface and recorded chart, preserving the source directory and identities for target preparation below. For an already retired or lost source, skip these source commands; the operator handles source isolation independently. Final required copies from a reachable source must already be verified; stop ends active copies.
 
 ```bash
 export SOURCE_DEPLOYMENT="$DEPLOYMENT"
@@ -658,7 +686,17 @@ Before creating the target, inspect the retained repository and replication dest
 INSTANCE=$(yq -er '.deployments[strenv(SOURCE_DEPLOYMENT)].instance' "$VALUES")
 export INSTANCE
 yq '.services[strenv(INSTANCE)] | pick(["repositories", "replication"])' "$VALUES"
+export TLS_BEFORE="$SOURCE_DIR/tls-before-replacement.yaml"
+if [ ! -e "$TLS_BEFORE" ] && yq -e '.services[strenv(INSTANCE)] | has("tls")' "$VALUES" >/dev/null; then
+  (
+    set -o noclobber
+    yq '.services[strenv(INSTANCE)] | pick(["tls"])' "$VALUES" > "$TLS_BEFORE"
+  )
+fi
+yq -i 'del(.services[strenv(INSTANCE)].tls)' "$VALUES"
 ```
+
+The source's final chart operation must be complete before this removal. Keep `tls-before-replacement.yaml` independently available throughout replacement and any authorized source return; a retry must reuse it, not overwrite it with already changed settings. For an older source, the saved settings remain inputs to its selected prior procedure. If this file exists, restore only its saved TLS field before that procedure runs another old-chart operation: select the source's workstation context, export `TLS_BEFORE="$SOURCE_DIR/tls-before-replacement.yaml"` and run `yq -i '.services[strenv(INSTANCE)].tls = load(strenv(TLS_BEFORE)).tls' "$VALUES"`. This is not permission to reactivate a source after the target accepted new work.
 
 For every repository, keep its existing `recovery` binding if it already identifies the selected surviving history and reader Secret. For a missing binding or an intentionally changed source, select the actual destination below. Read host and repository from the retained replication destination or the surviving endpoint's supplied inventory; do not derive the remote repository name from the local name. Repeat only for repositories whose binding needs selection:
 
@@ -768,14 +806,23 @@ done < <(yq -r '.backup.providers[strenv(INSTANCE)].repositories | keys | .[]' "
 
 Use original primary encryption/authentication inputs for the reconstructed endpoint; never replace existing-history keys. Each recovery Secret supplies the secondary's separate reader/key/CA. Restore declared replication destination Secrets from their independently retained files before enabling their schedules; do not send admin credentials to copy workers.
 
-Compare target PVC UID/backing PV against retained source identities: storage must be independent. Do not copy ownership annotations or failed-state markers. For external TLS, supply the target certificate/key covering the unchanged hostname:
+Compare target PVC UID/backing PV against retained source identities: storage must be independent. Do not copy ownership annotations, failed-state markers or the source namespace's certificate Secret.
+
+If `"$SOURCE_DIR/tls-before-replacement.yaml"` exists, inspect its retained `tls.managed` and `tls.acmeServer` choices. Where the old chart owned issuance, carry its ACME server into Base's cluster preparation rather than choosing a different CA:
 
 ```bash
-kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret tls "$TLS_SECRET" \
-  --cert="$INSTALL_DIR/tls/fullchain.pem" --key="$INSTALL_DIR/tls/key.pem"
+export TLS_BEFORE="$SOURCE_DIR/tls-before-replacement.yaml"
+if [ -f "$TLS_BEFORE" ] && yq -e '.tls.managed != false' "$TLS_BEFORE" >/dev/null; then
+  export ACME_SERVER
+  ACME_SERVER=$(yq -er '.tls.acmeServer // "https://acme-v02.api.letsencrypt.org/directory"' "$TLS_BEFORE")
+fi
 ```
 
-Skip that command for managed certificates. For the following production-hostname routing and enabled-target-route sequence, the operator must first confirm source isolation; the package's reconstruction itself does not require predecessor access or exclusion proof. Point the authorized hostname to the target ingress, inspecting the existing RRset before changing it:
+The fallback is the old chart's production default. `managed: false` means only that the old chart did not own issuance. Retain the independently administered issuer or certificate supplier, including separately managed cert-manager issuance, unless a change of ownership is explicitly selected. Its CA choice comes from that owner's retained configuration, not the unused chart `acmeServer` setting. An existing target ClusterIssuer must already match the selected ACME server; do not silently change a shared issuer's CA.
+
+Prepare the target TLS Secret before installation, using this target's namespace, context, rendered TLS Secret and unchanged hostname. Use [Prepare the endpoint certificate](#prepare-the-endpoint-certificate) for Base issuance or supplied certificate files. For an independently administered issuer, follow its retained target-preparation procedure and wait for its ready certificate and Secret in the target namespace; do not switch it to manual Secret creation merely because the old chart used `managed: false`.
+
+For the following production-hostname routing and enabled-target-route sequence, the operator must first confirm source isolation; the package's reconstruction itself does not require predecessor access or exclusion proof. Point the authorized hostname to the target ingress, inspecting the existing RRset before changing it:
 
 ```bash
 kubectl --context "$KUBE_CONTEXT" -n kube-system get service traefik -o wide
@@ -786,7 +833,7 @@ dig @1.1.1.1 +short "$RESTIC_HOST" A
 dig @8.8.8.8 +short "$RESTIC_HOST" A
 ```
 
-Require authoritative/public DNS and no conflicting AAAA before managed issuance. Keep consumer publication stopped until acceptance. The target route is enabled so TLS and repository acceptance can run; the controller withholds repository serving until native reconstruction succeeds.
+Require authoritative/public DNS and no conflicting AAAA before HTTPS acceptance. Keep consumer publication stopped until acceptance. The target route is enabled for TLS and repository acceptance, not certificate issuance; the controller withholds repository serving until native reconstruction succeeds.
 
 ### Reconstruct and accept
 
@@ -795,9 +842,6 @@ Run [Create application intent](#create-application-intent) for this selected ta
 ```bash
 helm install "$RELEASE" "$CHART" --server-side=false --kube-context "$KUBE_CONTEXT" -n "$NS" -f "$VALUES" \
   --set-string deployment="$DEPLOYMENT" --wait=legacy --timeout=5m
-if yq -e '.services[strenv(INSTANCE)].endpoints.https.tlsManaged' "$INSTALL_DIR/restic-connections.yaml" >/dev/null; then
-  kubectl --context "$KUBE_CONTEXT" -n "$NS" wait "certificate/$TLS_SECRET" --for=condition=Ready --timeout=10m
-fi
 kubectl --context "$KUBE_CONTEXT" -n "$NS" wait resticapplication/backup-restic --for=condition=Ready --timeout=30m
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get resticapplication/backup-restic -o json | \
   jq -e '.metadata.generation as $g | .status.observedGeneration == $g and
@@ -863,7 +907,7 @@ Finalization releases only this application's claim binding after confirmed drai
 
 ### Reinstall retained state
 
-Only after successful finalization/uninstall, with the same intact claim/configuration/Secrets and no failed markers or competing owner. First [prepare chart-backed operations](#prepare-chart-backed-operations) for this deployment; do not run **Inspect an installed endpoint**, since its application resource has deliberately been removed. Run [Create application intent](#create-application-intent) with explicitly selected `INITIAL_RUNNING=true` for this new CR, then reinstall:
+Only after successful finalization/uninstall, with the same intact claim/configuration/Secrets and no failed markers or competing owner. First [prepare chart-backed operations](#prepare-chart-backed-operations) for this deployment; do not run **Inspect an installed endpoint**, since its application resource has deliberately been removed. Confirm that the retained TLS Secret still contains a valid certificate for the declared hostname; renew it through its external owner before reinstalling if necessary. Run [Create application intent](#create-application-intent) with explicitly selected `INITIAL_RUNNING=true` for this new CR, then reinstall:
 
 ```bash
 helm install "$RELEASE" "$CHART" --server-side=false --kube-context "$KUBE_CONTEXT" -n "$NS" -f "$VALUES" \
@@ -980,7 +1024,6 @@ After maintenance and inspection are complete, leave this dedicated shell contex
 | hostname | restic.<dns.root>; explicit override wins |
 | release | Optional assertion matching the selected chart version |
 | existingClaim, tlsSecret | repository, repository-tls; operator-owned |
-| tls.managed, tls.acmeServer | true, Let's Encrypt production; staging is not publicly trusted |
 | ingress.enabled, ingress.entryPoint | true, websecure; disabling routing does not disable native TLS/authentication |
 | repositories | []; each name derives <name>-repository-auth/key/admin bindings |
 | repositories[].recovery | Surviving host, repository and reader credentialsSecret |
@@ -1013,17 +1056,13 @@ For manual qualification of a retained candidate archive before publication, sup
 openssl dgst -sha256 "$BARTL_RESTIC_CHART"
 ```
 
-Stop on mismatch. At **Prerequisites and release**, replace only the chart-acquisition block with:
+Stop on mismatch. At **Prerequisites and release**, replace only the `helm pull` command with:
 
 ```bash
-mkdir -p "$WORK_DIR/packages"
-CHART_STAGE=$(mktemp -d "$WORK_DIR/packages/.restic.XXXXXX")
 tar -xzf "$BARTL_RESTIC_CHART" -C "$CHART_STAGE"
-export PACKAGE_VERSION
-PACKAGE_VERSION=$(helm show chart "$CHART_STAGE/bartl-restic" | yq -er '.version')
 ```
 
-Continue at **Configure a new endpoint** with the selected qualification identity and isolated TLS inputs. This exercises the ordinary operator interface with exact candidate bytes, not the public download path. Keep this distinction in the release record; verify public acquisition separately after publication.
+Keep version detection and both interface guards unchanged. Continue at **Configure a new endpoint** with the selected qualification identity and isolated TLS inputs. This exercises the ordinary operator interface with exact candidate bytes, not the public download path. Keep this distinction in the release record; verify public acquisition separately after publication.
 
 For replacement qualification with the same retained archive, run the target-acquisition block with its `helm pull` command replaced by:
 
@@ -1031,7 +1070,7 @@ For replacement qualification with the same retained archive, run the target-acq
 tar -xzf "$BARTL_RESTIC_CHART" -C "$TARGET_STAGE"
 ```
 
-Keep its version detection and package-entry selection unchanged. This is candidate acquisition, not a different replacement procedure.
+Keep version detection, both interface guards and package-entry selection unchanged. This is candidate acquisition, not a different replacement procedure.
 
 Cluster qualification requires an explicitly authorized disposable Hetzner cluster with a default StorageClass, registry access and enforced NetworkPolicy. Local Docker/Colima requires separate permission. Runners do not provision infrastructure or establish cleanup/cost.
 
