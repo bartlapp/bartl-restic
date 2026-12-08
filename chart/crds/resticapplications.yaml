@@ -33,7 +33,7 @@ spec:
             metadata: {type: object}
             spec:
               type: object
-              required: [existingClaim, tlsSecret, image, repositories]
+              required: [existingClaim, authSecret, image, repositories]
               x-kubernetes-validations:
                 - rule: self.existingClaim == oldSelf.existingClaim
                   message: existingClaim is immutable; a replacement requires a new application
@@ -42,7 +42,7 @@ spec:
               properties:
                 running: {type: boolean, default: true}
                 existingClaim: {type: string, minLength: 1}
-                tlsSecret: {type: string, minLength: 1}
+                authSecret: {type: string, minLength: 1}
                 image: {type: string, minLength: 1}
                 repositories:
                   type: array
@@ -51,10 +51,12 @@ spec:
                   x-kubernetes-list-map-keys: [name]
                   items:
                     type: object
-                    required: [name, authSecret, passwordSecret]
+                    required: [name, passwordSecret]
+                    x-kubernetes-validations:
+                      - rule: '!(self.name in ["config", "data", "index", "keys", "locks", "snapshots"])'
+                        message: repository name is reserved by the native REST protocol
                     properties:
                       name: {type: string, maxLength: 58, pattern: '^[a-z0-9]([a-z0-9-]{0,56}[a-z0-9])?$'}
-                      authSecret: {type: string, minLength: 1}
                       passwordSecret: {type: string, minLength: 1}
                       recovery:
                         type: object

@@ -96,7 +96,7 @@ func TestEstablishedEndpointObservationFailurePreservesAdmission(t *testing.T) {
 				fault := &unavailableObservationClient{Client: base, kind: kind, err: errors.New("observation unavailable")}
 				if kind == "missing Secret" {
 					fault.kind = "Secret"
-					fault.err = apierrors.NewNotFound(schema.GroupResource{Resource: "secrets"}, "tls")
+					fault.err = apierrors.NewNotFound(schema.GroupResource{Resource: "secrets"}, "key")
 				}
 				switch kind {
 				case "PVC proxy404":
@@ -223,7 +223,7 @@ func TestStopDrainsDespiteUnavailablePVCObservation(t *testing.T) {
 	}
 }
 
-func TestUnverifiedAndRunningObservationFailuresRemainFailClosed(t *testing.T) {
+func TestObservationFailureBlocksNewWorkButDoesNotInvalidateAdmittedWork(t *testing.T) {
 	for _, admission := range []string{"new", "Running"} {
 		for _, kind := range []string{"PVC", "Secret"} {
 			t.Run(admission+"/"+kind, func(t *testing.T) {
@@ -241,12 +241,14 @@ func TestUnverifiedAndRunningObservationFailuresRemainFailClosed(t *testing.T) {
 				base := r.Client
 				r.Client = &unavailableObservationClient{Client: base, kind: kind, err: errors.New("observation unavailable")}
 				_, _ = r.Reconcile(ctx, ctrl.Request{NamespacedName: r.key(r.Name)})
-				assertObservationDrained(t, base, r)
+				if admission == "new" {
+					assertObservationDrained(t, base, r)
+				}
 				if err := base.Get(ctx, r.key(r.Name), a); err != nil {
 					t.Fatal(err)
 				}
-				if admission == "Running" && (a.Status.Operation.Result != "Failed" || a.Status.State != "Failed") {
-					t.Fatalf("Running admission failed open: %+v", a.Status)
+				if admission == "Running" && (a.Status.Operation.Result != "Running" || a.Status.State != "Starting") {
+					t.Fatalf("observation loss invalidated admitted work: %+v", a.Status)
 				}
 				if admission == "new" && a.Status.State != "Blocked" {
 					t.Fatalf("unverified admission not blocked: %+v", a.Status)

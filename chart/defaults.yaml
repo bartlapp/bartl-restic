@@ -1,6 +1,7 @@
 image: ghcr.io/bartlapp/bartl-restic-controller@sha256:b5965f421177d05ad0cdaaa2914697a832beeca9a0ebb457a8c67a18ead112b9
 existingClaim: repository
 tlsSecret: repository-tls
+authSecret: repository-auth
 ingress:
   enabled: true
   entryPoint: websecure

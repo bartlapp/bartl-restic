@@ -95,8 +95,8 @@
 {{- $repos := dict -}}
 {{- range $service.repositories -}}
   {{- if hasKey $repos .name -}}{{- fail "repository names must be unique" -}}{{- end -}}
+  {{- if has .name (list "config" "data" "index" "keys" "locks" "snapshots") -}}{{- fail "repository name is reserved by the native REST protocol" -}}{{- end -}}
   {{- $_ := set $repos .name true -}}
-  {{- if not (hasKey . "authSecret") -}}{{- $_ := set . "authSecret" (printf "%s-repository-auth" .name) -}}{{- end -}}
   {{- if not (hasKey . "passwordSecret") -}}{{- $_ := set . "passwordSecret" (printf "%s-repository-key" .name) -}}{{- end -}}
 {{- end -}}
 {{- include "restic.validate" (dict "schema" $definitions.service "definitions" $definitions "value" $service "path" $path) -}}

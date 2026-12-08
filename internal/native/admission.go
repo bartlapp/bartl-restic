@@ -144,12 +144,6 @@ func (a *admission) checkApplication(ctx context.Context, token string) (string,
 			return "", revoked("replication no longer owns the verified target")
 		}
 	}
-	if a.mode == "serve" {
-		op := app.Status.Operation
-		if op == nil || op.Result != "Succeeded" || op.PVCUID != os.Getenv("PVC_UID") {
-			return "", revoked("serving no longer owns the verified target")
-		}
-	}
 	if a.mode == "lifecycle" {
 		op := app.Status.Operation
 		if op == nil || op.Result != "Running" || op.JobUID != os.Getenv("OPERATION_UID") || op.PVCUID != os.Getenv("PVC_UID") || op.Generation != app.Metadata.Generation {
@@ -207,21 +201,4 @@ func (a *admission) observe(ctx context.Context) (string, error) {
 func (a *admission) check(ctx context.Context) error {
 	_, err := a.observe(ctx)
 	return err
-}
-func (a *admission) monitor(ctx context.Context, cancel context.CancelCauseFunc) {
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	defer a.client.CloseIdleConnections()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			err := a.check(ctx)
-			if err != nil {
-				cancel(err)
-				return
-			}
-		}
-	}
 }

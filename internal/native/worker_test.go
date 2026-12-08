@@ -180,3 +180,52 @@ func TestIdleLifecycleAddsFirstNativeRepository(t *testing.T) {
 		t.Fatalf("removal destroyed retained repository: %+v %v", results, err)
 	}
 }
+
+func TestRemoteCredentialsUseSuppliedNativeUsername(t *testing.T) {
+	directory := t.TempDir()
+	for name, value := range map[string]string{"username": "alpha\n", "restPassword": " \ttransport-password \t"} {
+		if err := os.WriteFile(filepath.Join(directory, name), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := remoteRestic(Remote{Host: "backup.example.org", Repository: "alpha", CredentialsDirectory: directory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.env[0] != "RESTIC_REST_USERNAME=alpha" || r.env[1] != "RESTIC_REST_PASSWORD= \ttransport-password \t" {
+		t.Fatalf("native credentials changed: %q", r.env)
+	}
+	if strings.Contains(strings.Join(r.args, " "), "transport-password") {
+		t.Fatal("transport credential leaked into command arguments")
+	}
+	if err := os.WriteFile(filepath.Join(directory, "username"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := remoteRestic(Remote{Host: "backup.example.org", Repository: "alpha", CredentialsDirectory: directory}); err == nil {
+		t.Fatal("empty username accepted")
+	}
+}
+
+func TestExistingLifecycleUsesNativeOpenWithoutIntegrityCeremony(t *testing.T) {
+	root, bin := t.TempDir(), t.TempDir()
+	repository := filepath.Join(root, "alpha")
+	if err := os.Mkdir(repository, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repository, "config"), []byte("native-owned"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	id := strings.Repeat("a", 64)
+	script := "#!/bin/sh\ncase \"$*\" in *'cat config') printf '%s\\n' '{\"id\":\"" + id + "\"}';; *) exit 99;; esac\n"
+	if err := os.WriteFile(filepath.Join(bin, "restic"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	results, err := lifecycle(context.Background(), Config{DataDirectory: root, Repositories: []Repository{{
+		Name: "alpha", PasswordFile: filepath.Join(bin, "password"),
+		Recovery: &Remote{Host: "unavailable.invalid", Repository: "alpha", CredentialsDirectory: "/absent"},
+	}}}, Result{})
+	if err != nil || len(results) != 1 || results[0].Action != "existing" || results[0].RepositoryID != id {
+		t.Fatalf("retained startup did more than native repository open: %+v %v", results, err)
+	}
+}

@@ -10,7 +10,7 @@ metadata:
 spec:
   image: {{ $service.image | quote }}
   existingClaim: {{ $service.existingClaim | quote }}
-  tlsSecret: {{ $service.tlsSecret | quote }}
+  authSecret: {{ $service.authSecret | quote }}
   repositories:
     {{- toYaml $service.repositories | nindent 4 }}
   replication:

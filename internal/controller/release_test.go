@@ -89,8 +89,8 @@ func TestStoppedClaimReleasesOnlyOnDeletionAndCanBeReclaimed(t *testing.T) {
 	}
 	fresh := &api.ResticApplication{ObjectMeta: metav1.ObjectMeta{Name: a.Name, Namespace: a.Namespace, UID: "replacement-app", Generation: 1}, Spec: a.Spec}
 	fresh.Spec.Running = true
-	fresh.Spec.TLSSecret = "replacement-tls"
-	fresh.Spec.Repositories = []api.Repository{{Name: "independent", AuthSecret: "replacement-auth", PasswordSecret: "replacement-key"}}
+	fresh.Spec.AuthSecret = "replacement-auth"
+	fresh.Spec.Repositories = []api.Repository{{Name: "independent", PasswordSecret: "replacement-key"}}
 	if err := r.Create(ctx, fresh); err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +274,7 @@ func TestReleaseRetryNeverErasesReplacementOwner(t *testing.T) {
 	}
 }
 
-func TestFailedOrInterruptedOperationDeletionRetainsClaimFence(t *testing.T) {
+func TestFailedOperationReleasesClaimAfterConfirmedDeletionDrain(t *testing.T) {
 	for _, result := range []string{"Failed", "Running"} {
 		t.Run(result, func(t *testing.T) {
 			r, a := fixture(t)
@@ -290,7 +290,7 @@ func TestFailedOrInterruptedOperationDeletionRetainsClaimFence(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertDeleted(t, r)
-			assertClaimOwner(t, r, string(a.UID))
+			assertClaimOwner(t, r, "")
 		})
 	}
 }
@@ -343,6 +343,22 @@ func TestDeletionConsumesBoundCompleteResultBeforeReleasingClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := r.Delete(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileDeletion(t, r); err != nil {
+		t.Fatal(err)
+	}
+	assertDeleted(t, r)
+	assertClaimOwner(t, r, "")
+}
+
+func TestPreAdmissionFailureDoesNotPermanentlyFenceDrainedClaim(t *testing.T) {
+	r, a := fixture(t)
+	a.Status.Operation = &api.Operation{Result: "Failed", Reason: "invalid declaration before native work"}
+	if err := r.Status().Update(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Delete(context.Background(), a); err != nil {
 		t.Fatal(err)
 	}
 	if err := reconcileDeletion(t, r); err != nil {

@@ -42,7 +42,7 @@ let checks = 0;
 function check(name, fn) { fn(); checks++; console.log('PASS ' + name); }
 const copy = (overrides = {}) => ({name: 'secondary', repository: 'records', sourceCredentialsSecret: 'records-repository-key', destination: {host: 'secondary.example', repository: 'records', credentialsSecret: 'secondary-writer'}, schedule: '*/15 * * * *', ...overrides});
 
-check('sparse shared configuration runs idle without repository credential dependencies', () => {
+check('idle endpoint keeps authentication outside native repository admission', () => {
   const v = base(); v.services.paperless = {unrelated: true}; v.services.keycloak = 'ignored';
   v.infrastructure = {unrelated: ['ignored']}; v.resolved = {backup: {bindings: {paperless: 'ignored'}}};
   const {spec, docs} = deployment(v);
@@ -51,7 +51,9 @@ check('sparse shared configuration runs idle without repository credential depen
   assert.equal(docs.find(d => d.kind === 'ResticApplication').apiVersion, 'restic.bartl.sh/v1alpha2');
   assert.equal(docs.some(d => ['Secret', 'PersistentVolumeClaim'].includes(d.kind)), false);
   const role = docs.find(d => d.kind === 'Role' && d.metadata.name.endsWith('-controller'));
-  assert.deepEqual(role.rules.find(r => r.resources.includes('secrets')).resourceNames, ['repository-tls']);
+  assert.equal(role.rules.some(r => r.resources.includes('secrets')), false);
+  assert.equal(spec.authSecret, 'repository-auth');
+  assert.equal(Object.hasOwn(spec, 'tlsSecret'), false);
   const d = declaration(v);
   assert.deepEqual(d.backup.providers.restic.repositories, {});
   assert.deepEqual(d.credentials.bindings.restic.repositories, {});
@@ -60,8 +62,8 @@ check('sparse shared configuration runs idle without repository credential depen
 check('custom selected instance preserves false and inherited map siblings', () => {
   const v = base(); v.instance = 'archive'; v.services = {restic: {bad: true}, archive: {existingClaim: 'archive-data', tlsSecret: 'archive-tls', ingress: {enabled: false}}};
   const {spec, docs} = deployment(v);
-  assert.equal(spec.existingClaim, 'archive-data'); assert.equal(spec.tlsSecret, 'archive-tls');
-  assert.equal(docs.some(d => ['Certificate', 'Issuer', 'IngressRouteTCP'].includes(d.kind)), false);
+  assert.equal(spec.existingClaim, 'archive-data'); assert.equal(Object.hasOwn(spec, 'tlsSecret'), false);
+  assert.equal(docs.some(d => ['Certificate', 'Issuer', 'Ingress'].includes(d.kind)), false);
   const d = declaration(v);
   assert.equal(d.services.archive.endpoints.https.hostname, 'restic.acme.example');
   assert.equal(d.services.archive.endpoints.https.ingressEnabled, false);
@@ -72,7 +74,7 @@ check('hostname override and removal share one derivation across declarations an
   const v = base(); selected(v).hostname = 'archive.example'; v.dns.root = 'changed.example';
   for (const host of ['archive.example', 'restic.changed.example']) {
     const {docs} = deployment(v);
-    assert.equal(docs.find(d => d.kind === 'IngressRouteTCP').spec.routes[0].match, `HostSNI(\`${host}\`)`);
+    assert.equal(docs.find(d => d.kind === 'Ingress').spec.rules[0].host, host);
     assert.equal(declaration(v).services.restic.endpoints.https.hostname, host);
     delete selected(v).hostname;
   }
@@ -85,16 +87,16 @@ check('supplied TLS binding and hostname remain available without ingress', () =
   for (const enabled of [true, false]) {
     selected(v).ingress.enabled = enabled;
     const {spec, docs} = deployment(v);
-    assert.equal(spec.tlsSecret, 'supplied-tls');
+    assert.equal(Object.hasOwn(spec, 'tlsSecret'), false);
     assert.equal(docs.some(d => ['Certificate', 'Issuer', 'ClusterIssuer', 'Secret'].includes(d.kind)), false);
-    const route = docs.find(d => d.kind === 'IngressRouteTCP');
+    const route = docs.find(d => d.kind === 'Ingress');
     if (enabled) {
-      assert.deepEqual(route.spec.entryPoints, ['backupsecure']);
-      assert.deepEqual(route.spec.tls, {passthrough: true});
-      assert.equal(route.spec.routes[0].services[0].port, 443);
+      assert.equal(route.metadata.annotations['traefik.ingress.kubernetes.io/router.entrypoints'], 'backupsecure');
+      assert.deepEqual(route.spec.tls, [{hosts: ['restic.acme.example'], secretName: 'supplied-tls'}]);
+      assert.equal(route.spec.rules[0].http.paths[0].backend.service.port.number, 8000);
     } else assert.equal(route, undefined);
     const d = declaration(v);
-    assert.deepEqual(d.credentials.bindings.restic.tls, {secretName: spec.tlsSecret});
+    assert.deepEqual(d.credentials.bindings.restic.tls, {secretName: 'supplied-tls'});
     assert.deepEqual(d.credentials.requirements.restic.tls, {
       sources: ['external', 'recovered'], keys: ['tls.crt', 'tls.key'], requiredFor: ['httpsEndpoint'],
     });
@@ -109,24 +111,28 @@ check('obsolete issuance inputs are rejected rather than ignored', () => {
     rejects(v); rejects(v, {mode: 'connections'});
   }
 });
-check('two explicit repositories derive independent runtime bindings and public URLs', () => {
-  const v = base(); selected(v).repositories = [{name: 'keycloak'}, {name: 'paperless', authSecret: 'records-auth', passwordSecret: 'records-key'}];
-  const {spec} = deployment(v); const d = declaration(v);
-  assert.deepEqual(spec.repositories, [{name: 'keycloak', authSecret: 'keycloak-repository-auth', passwordSecret: 'keycloak-repository-key'}, {name: 'paperless', authSecret: 'records-auth', passwordSecret: 'records-key'}]);
-  assert.deepEqual(d.backup.providers.restic.repositories.keycloak, {repository: 'rest:https://restic.acme.example/keycloak/', authSecret: 'keycloak-repository-auth', passwordSecret: 'keycloak-repository-key', adminSecret: 'keycloak-repository-admin'});
+check('repositories derive native private usernames and independent encryption keys', () => {
+  const v = base(); selected(v).repositories = [{name: 'keycloak'}, {name: 'paperless', passwordSecret: 'records-key'}];
+  const {spec, docs} = deployment(v); const d = declaration(v);
+  assert.deepEqual(spec.repositories, [{name: 'keycloak', passwordSecret: 'keycloak-repository-key'}, {name: 'paperless', passwordSecret: 'records-key'}]);
+  assert.deepEqual(d.backup.providers.restic.repositories.keycloak, {
+    repository: 'rest:https://restic.acme.example/keycloak/', username: 'keycloak', access: 'append-only',
+    authSecret: 'repository-auth', passwordSecret: 'keycloak-repository-key',
+    maintenance: {claimName: 'repository', path: '/data/keycloak'},
+  });
+  assert.deepEqual(d.credentials.bindings.restic.authentication, {secretName: 'repository-auth'});
+  const role = docs.find(d => d.kind === 'Role' && d.metadata.name.endsWith('-controller'));
+  assert.deepEqual(role.rules.find(r => r.resources.includes('secrets')).resourceNames, ['keycloak-repository-key', 'records-key']);
   for (const repo of spec.repositories) {
-    const bindings = d.credentials.bindings.restic.repositories[repo.name];
-    assert.equal(bindings.authentication.secretName, repo.authSecret); assert.equal(bindings.encryption.secretName, repo.passwordSecret);
-    assert.equal(bindings.maintenance.secretName, `${repo.name}-repository-admin`);
-    const requirements = d.credentials.requirements.restic.repositories[repo.name];
-    assert.deepEqual(requirements.authentication.keys, ['htpasswd']); assert.deepEqual(requirements.encryption.keys, ['password']);
-    assert.deepEqual(requirements.encryption.sources, ['generated', 'external', 'recovered']);
-    assert.deepEqual(requirements.maintenance.keys, ['username', 'restPassword', 'password', 'ca.crt']);
+    const binding = d.credentials.bindings.restic.repositories[repo.name];
+    assert.deepEqual(binding, {encryption: {secretName: repo.passwordSecret}});
+    assert.deepEqual(d.credentials.requirements.restic.repositories[repo.name].encryption.keys, ['password']);
   }
-  assert.equal(d.backup.providers.restic.repositories.paperless.passwordSecret, 'records-key');
-  selected(v).repositories = [{name: 'records'}];
-  assert.deepEqual(Object.keys(declaration(v).backup.providers.restic.repositories), ['records']);
-  assert.equal(deployment(v).spec.repositories.length, 1);
+});
+check('reserved native REST path components cannot name repositories', () => {
+  for (const name of ['config', 'data', 'index', 'keys', 'locks', 'snapshots']) {
+    const v = base(); selected(v).repositories = [{name}]; rejects(v); rejects(v, {mode: 'connections'});
+  }
 });
 check('declarations ignore runtime resolved data and contain only nonsecret references', () => {
   const v = base(); selected(v).repositories = [{name: 'records'}];
@@ -169,7 +175,7 @@ check('deployment selection applies only static operation configuration across m
   }};
   const {spec, docs} = deployment(v);
   assert.equal(Object.hasOwn(spec, 'running'), false);
-  assert.equal(docs.some(d => d.kind === 'IngressRouteTCP'), false);
+  assert.equal(docs.some(d => d.kind === 'Ingress'), false);
   assert.equal(docs.some(d => d.kind === 'Certificate'), false);
   const d = declaration(v);
   assert.equal(d.services.archive.endpoints.https.ingressEnabled, false);

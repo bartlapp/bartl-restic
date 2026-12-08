@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	api "github.com/bartlapp/bartl-restic/api/v1alpha2"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -65,7 +64,7 @@ func admittedPVC() map[string]any {
 func TestAdmissionRequiresLiveClaimOwnership(t *testing.T) {
 	t.Setenv("PVC_UID", "original-pvc")
 	t.Setenv("OPERATION_UID", "operation")
-	for _, mode := range []string{"lifecycle", "replicate", "serve"} {
+	for _, mode := range []string{"lifecycle", "replicate"} {
 		t.Run(mode, func(t *testing.T) {
 			for _, scenario := range []string{"owned", "replaced", "foreign", "unclaimed", "deleting", "missing", "unavailable", "malformed"} {
 				t.Run(scenario, func(t *testing.T) {
@@ -138,36 +137,6 @@ func fixtureAdmission(t *testing.T, app *api.ResticApplication, mode string, pvc
 	return &admission{client: server.Client(), url: server.URL + "/app", pvcURL: server.URL + "/api/v1/namespaces/work/persistentvolumeclaims/", uid: "application", mode: mode, generation: 4, tokenFile: token}
 }
 
-func TestServeAdmissionUsesVerifiedTargetNotReadinessOrLatestGeneration(t *testing.T) {
-	t.Setenv("PVC_UID", "original-pvc")
-	cases := []struct {
-		name    string
-		change  func(*api.ResticApplication)
-		allowed bool
-	}{
-		{"verified before readiness", func(a *api.ResticApplication) { a.Status.State = "Starting"; a.Status.ObservedGeneration = 0 }, true},
-		{"schedule edit", func(a *api.ResticApplication) { a.Generation = 5 }, true},
-		{"stop intent", func(a *api.ResticApplication) { a.Spec.Running = false }, false},
-		{"replaced application", func(a *api.ResticApplication) { a.UID = "replacement" }, false},
-		{"deleting application", func(a *api.ResticApplication) { now := metav1.Now(); a.DeletionTimestamp = &now }, false},
-		{"missing operation", func(a *api.ResticApplication) { a.Status.Operation = nil }, false},
-		{"running operation", func(a *api.ResticApplication) { a.Status.Operation.Result = "Running" }, false},
-		{"different verified target", func(a *api.ResticApplication) { a.Status.Operation.PVCUID = "different" }, false},
-		{"missing claim", func(a *api.ResticApplication) { a.Spec.ExistingClaim = "" }, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			app := admittedApplication("serve")
-			tc.change(app)
-			guard := fixtureAdmission(t, app, "serve", func(w http.ResponseWriter, r *http.Request) { json.NewEncoder(w).Encode(admittedPVC()) })
-			err := guard.check(context.Background())
-			if (err == nil) != tc.allowed {
-				t.Fatalf("admission allowed=%v, want %v: %v", err == nil, tc.allowed, err)
-			}
-		})
-	}
-}
-
 func TestAdmissionDistinguishesRevocationFromUnavailableObservation(t *testing.T) {
 	t.Setenv("PVC_UID", "original-pvc")
 	t.Setenv("OPERATION_UID", "operation")
@@ -190,7 +159,7 @@ func TestAdmissionDistinguishesRevocationFromUnavailableObservation(t *testing.T
 			{"replacement identity", 200, `{"metadata":{"uid":"replacement","generation":4}}`, true},
 		} {
 			t.Run(object+"/"+tc.name, func(t *testing.T) {
-				guard := fixtureAdmission(t, admittedApplication("serve"), "serve", func(w http.ResponseWriter, r *http.Request) {
+				guard := fixtureAdmission(t, admittedApplication("lifecycle"), "lifecycle", func(w http.ResponseWriter, r *http.Request) {
 					w.WriteHeader(tc.code)
 					w.Write([]byte(tc.body))
 				})
@@ -206,37 +175,10 @@ func TestAdmissionDistinguishesRevocationFromUnavailableObservation(t *testing.T
 	}
 }
 
-func TestWorkerMonitorsRemainFailClosedOnUnavailableObservation(t *testing.T) {
-	t.Setenv("PVC_UID", "original-pvc")
-	t.Setenv("OPERATION_UID", "operation")
-	for _, mode := range []string{"lifecycle", "replicate"} {
-		t.Run(mode, func(t *testing.T) {
-			guard := fixtureAdmission(t, admittedApplication(mode), mode, func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(http.StatusServiceUnavailable)
-			})
-			ctx, cancel := context.WithCancelCause(context.Background())
-			defer cancel(nil)
-			done := make(chan struct{})
-			go func() {
-				guard.monitor(ctx, cancel)
-				close(done)
-			}()
-			select {
-			case <-done:
-				if context.Cause(ctx) == nil {
-					t.Fatal("worker monitor did not cancel on unavailable observation")
-				}
-			case <-time.After(3 * time.Second):
-				t.Fatal("worker kept running without current admission")
-			}
-		})
-	}
-}
-
 func TestRuntimeIntentIsRequiredAndStopRevokesEveryWorker(t *testing.T) {
 	t.Setenv("PVC_UID", "original-pvc")
 	t.Setenv("OPERATION_UID", "operation")
-	for _, mode := range []string{"lifecycle", "replicate", "serve"} {
+	for _, mode := range []string{"lifecycle", "replicate"} {
 		for _, intent := range []string{"true", "false", "missing"} {
 			t.Run(mode+"/"+intent, func(t *testing.T) {
 				app := admittedApplication(mode)

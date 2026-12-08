@@ -1,19 +1,28 @@
 {{- if eq .Values.renderMode "deployment" }}
 {{- $service := include "restic.service" . | fromYaml }}
 {{- if $service.ingress.enabled }}
-apiVersion: traefik.io/v1alpha1
-kind: IngressRouteTCP
+apiVersion: networking.k8s.io/v1
+kind: Ingress
 metadata:
   name: {{ include "bartl-restic.name" . }}
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: {{ $service.ingress.entryPoint | quote }}
+    traefik.ingress.kubernetes.io/router.tls: "true"
 spec:
-  entryPoints:
-    - {{ $service.ingress.entryPoint | quote }}
-  routes:
-    - match: {{ printf "HostSNI(`%s`)" $service.hostname | quote }}
-      services:
-        - name: {{ include "bartl-restic.name" . }}
-          port: 443
+  ingressClassName: traefik
   tls:
-    passthrough: true
+    - hosts: [{{ $service.hostname | quote }}]
+      secretName: {{ $service.tlsSecret | quote }}
+  rules:
+    - host: {{ $service.hostname | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "bartl-restic.name" . }}
+                port:
+                  number: 8000
 {{- end }}
 {{- end }}

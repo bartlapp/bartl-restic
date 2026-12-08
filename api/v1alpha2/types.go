@@ -23,7 +23,6 @@ type Remote struct {
 }
 type Repository struct {
 	Name           string  `json:"name"`
-	AuthSecret     string  `json:"authSecret"`
 	PasswordSecret string  `json:"passwordSecret"`
 	Recovery       *Remote `json:"recovery,omitempty"`
 }
@@ -40,7 +39,7 @@ type Replication struct {
 type Spec struct {
 	Running       bool          `json:"running"`
 	ExistingClaim string        `json:"existingClaim"`
-	TLSSecret     string        `json:"tlsSecret"`
+	AuthSecret    string        `json:"authSecret"`
 	Image         string        `json:"image"`
 	Repositories  []Repository  `json:"repositories"`
 	Replication   []Replication `json:"replication,omitempty"`

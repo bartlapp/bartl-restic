@@ -24,18 +24,15 @@ rules:
     resources: [resticapplications/status, resticapplications/finalizers]
     resourceNames: [{{ $name | quote }}]
     verbs: [get, update, patch]
+  {{- if $service.repositories }}
   - apiGroups: ['']
     resources: [secrets]
     resourceNames:
-      - {{ $service.tlsSecret | quote }}
       {{- range $service.repositories }}
-      - {{ .authSecret | quote }}
       - {{ .passwordSecret | quote }}
       {{- end }}
-      {{- range $service.replication }}
-      - {{ .sourceCredentialsSecret | quote }}
-      {{- end }}
     verbs: [get]
+  {{- end }}
   - apiGroups: ['']
     resources: [persistentvolumeclaims]
     resourceNames: [{{ $service.existingClaim | quote }}]

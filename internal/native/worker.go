@@ -90,9 +90,9 @@ func Run(ctx context.Context, mode, path string) (Result, error) {
 	if err := guard.check(ctx); err != nil {
 		return result, err
 	}
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	go guard.monitor(ctx, cancel)
+	// Kubernetes owns termination after admission. Observation loss does not
+	// cancel an intact native operation or turn its success into a failed result.
+	defer guard.client.CloseIdleConnections()
 	if mode == "replicate" {
 		err = replicate(ctx, config)
 	} else {
@@ -104,10 +104,6 @@ func Run(ctx context.Context, mode, path string) (Result, error) {
 	if err != nil {
 		return result, err
 	}
-	// Recheck current intent before announcing success, including very short operations.
-	if err := guard.check(ctx); err != nil {
-		return result, err
-	}
 	return result, nil
 }
 
@@ -116,7 +112,7 @@ type restic struct{ args, env []string }
 func localRestic(path, password string) restic {
 	return restic{args: []string{"--no-cache", "-r", path, "--password-file", password}}
 }
-func remoteRestic(remote Remote, role string) (restic, error) {
+func remoteRestic(remote Remote) (restic, error) {
 	if !hostPattern.MatchString(remote.Host) || !namePattern.MatchString(remote.Repository) || !filepath.IsAbs(remote.CredentialsDirectory) {
 		return restic{}, errors.New("invalid credential-free HTTPS recovery/destination configuration")
 	}
@@ -124,14 +120,15 @@ func remoteRestic(remote Remote, role string) (restic, error) {
 	if err != nil {
 		return restic{}, err
 	}
-	if strings.TrimSpace(string(username)) != role {
-		return restic{}, fmt.Errorf("remote operation requires %s credentials", role)
+	user := strings.TrimSpace(string(username))
+	if user == "" {
+		return restic{}, errors.New("remote operation requires a transport username")
 	}
 	password, err := os.ReadFile(filepath.Join(remote.CredentialsDirectory, "restPassword"))
 	if err != nil {
 		return restic{}, err
 	}
-	return restic{args: []string{"--no-cache", "-r", "rest:https://" + remote.Host + "/" + remote.Repository + "/", "--password-file", filepath.Join(remote.CredentialsDirectory, "password"), "--cacert", filepath.Join(remote.CredentialsDirectory, "ca.crt")}, env: []string{"RESTIC_REST_USERNAME=" + role, "RESTIC_REST_PASSWORD=" + string(password)}}, nil
+	return restic{args: []string{"--no-cache", "-r", "rest:https://" + remote.Host + "/" + remote.Repository + "/", "--password-file", filepath.Join(remote.CredentialsDirectory, "password"), "--cacert", filepath.Join(remote.CredentialsDirectory, "ca.crt")}, env: []string{"RESTIC_REST_USERNAME=" + user, "RESTIC_REST_PASSWORD=" + string(password)}}, nil
 }
 
 // Restic handles SIGINT by cancelling transfers and releasing its native locks.
@@ -227,18 +224,12 @@ func observe(path string) (bool, error) {
 	if len(entries) == 0 {
 		return false, nil
 	}
-	for _, name := range []string{"config", "data", "index", "keys", "locks", "snapshots"} {
-		info, err := os.Lstat(filepath.Join(path, name))
-		if err != nil {
-			return false, fmt.Errorf("damaged repository %s: %w", path, err)
-		}
-		if name == "config" {
-			if !info.Mode().IsRegular() || info.Size() == 0 {
-				return false, fmt.Errorf("damaged repository config: %s", path)
-			}
-		} else if !info.IsDir() {
-			return false, fmt.Errorf("damaged repository directory %s/%s", path, name)
-		}
+	info, err = os.Lstat(filepath.Join(path, "config"))
+	if err != nil {
+		return false, fmt.Errorf("cannot observe retained repository config %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 {
+		return false, fmt.Errorf("repository config is not a nonempty regular file: %s", path)
 	}
 	return true, nil
 }
@@ -326,7 +317,7 @@ func lifecycle(ctx context.Context, config Config, identity Result) ([]Repositor
 		if !exists {
 			changing = true
 			if repository.Recovery != nil {
-				p.source, err = remoteRestic(*repository.Recovery, "reader")
+				p.source, err = remoteRestic(*repository.Recovery)
 				if err == nil {
 					p.sourceID, err = p.source.repositoryID(ctx)
 				}
@@ -388,23 +379,23 @@ func lifecycle(ctx context.Context, config Config, identity Result) ([]Repositor
 				}
 			}
 		}
-		args := []string{"check"}
 		if !p.exists {
-			args = append(args, "--read-data")
-		}
-		if _, err := r.run(ctx, args...); err != nil {
-			return nil, err
+			if _, err := r.run(ctx, "check", "--read-data"); err != nil {
+				return nil, err
+			}
 		}
 		result.RepositoryID, err = r.repositoryID(ctx)
 		if err != nil {
 			return nil, err
 		}
-		result.Snapshots, err = r.snapshots(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if err := verifyCopies(p.snapshots, result.Snapshots); err != nil {
-			return nil, err
+		if !p.exists {
+			result.Snapshots, err = r.snapshots(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if err := verifyCopies(p.snapshots, result.Snapshots); err != nil {
+				return nil, err
+			}
 		}
 		results = append(results, result)
 	}
@@ -433,7 +424,7 @@ func replicate(ctx context.Context, config Config) error {
 	if !exists {
 		return errors.New("replication source absent; refusing initialization")
 	}
-	r, err := remoteRestic(p.Destination, "writer")
+	r, err := remoteRestic(p.Destination)
 	if err != nil {
 		return err
 	}

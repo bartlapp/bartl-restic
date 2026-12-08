@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	api "github.com/bartlapp/bartl-restic/api/v1alpha2"
@@ -31,10 +30,6 @@ func remoteConfig(r *api.Remote, dir string) map[string]string {
 	return map[string]string{"host": r.Host, "repository": r.Repository, "credentialsDirectory": dir}
 }
 func (r *Reconciler) configuration(ctx context.Context, a *api.ResticApplication) error {
-	cm := &corev1.ConfigMap{ObjectMeta: metadata(a, a.Name)}
-	if err := r.apply(ctx, a, cm, func() { cm.Data = map[string]string{"nginx.conf": nginx(a)} }); err != nil {
-		return err
-	}
 	data := map[string]string{}
 	repos := []any{}
 	for _, repo := range a.Spec.Repositories {
@@ -104,40 +99,53 @@ func (r *Reconciler) serving(ctx context.Context, a *api.ResticApplication, pvc 
 	if err := r.configuration(ctx, a); err != nil {
 		return err
 	}
-	d := &appsv1.Deployment{ObjectMeta: metadata(a, a.Name)}
-	if err := r.apply(ctx, a, d, func() {
-		selector := map[string]string{"app.kubernetes.io/name": a.Name}
-		p := corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: selector, Annotations: map[string]string{"checksum/config": fmt.Sprintf("%x", sha256.Sum256([]byte(nginx(a))))}}, Spec: corev1.PodSpec{ServiceAccountName: a.Name + "-worker", AutomountServiceAccountToken: ptr(true), TerminationGracePeriodSeconds: ptr(int64(45)), Volumes: []corev1.Volume{{Name: "data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: a.Spec.ExistingClaim}}}, {Name: "nginx", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: a.Name}}}}, secretVolume("tls", a.Spec.TLSSecret, false), {Name: "guard", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}}}
-		p.Spec.InitContainers = []corev1.Container{{Name: "install-admission-guard", Image: a.Spec.Image, Command: []string{"cp", "/bartl-restic-worker", "/guard/worker"}, VolumeMounts: []corev1.VolumeMount{{Name: "guard", MountPath: "/guard"}}}}
-		image := "docker.io/restic/rest-server@sha256:d2aff06f47eb38637dff580c3e6bce4af98f386c396a25d32eb6727ec96214a5"
-		for i, name := range []string{"writer", "repository"} {
-			args := []string{"--path", "/data", "--listen", fmt.Sprintf("127.0.0.1:%d", 8000+i), "--no-auth"}
-			if i == 0 {
-				args = append(args, "--append-only")
-			}
-			p.Spec.Containers = append(p.Spec.Containers, corev1.Container{Name: name, Image: image, Command: []string{"rest-server"}, Args: args, VolumeMounts: []corev1.VolumeMount{{Name: "data", MountPath: "/data"}}})
+	policy := &networkingv1.NetworkPolicy{ObjectMeta: metadata(a, a.Name)}
+	if err := r.apply(ctx, a, policy, func() {
+		policy.Spec = networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": a.Name}},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+			Ingress: []networkingv1.NetworkPolicyIngressRule{{
+				From: []networkingv1.NetworkPolicyPeer{{
+					NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": "kube-system"}},
+					PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": "traefik"}},
+				}},
+				Ports: []networkingv1.NetworkPolicyPort{{Protocol: ptr(corev1.ProtocolTCP), Port: ptr(intstr.FromInt32(8000))}},
+			}},
 		}
-		https := corev1.Container{Name: "https", Image: "docker.io/library/nginx:1.28.0@sha256:552e7481ca93ffccd046aa658dbbed22caefbc09c66fa7cd247cbb90b8a5c609", Command: []string{"/guard/worker", "serve"}, Env: []corev1.EnvVar{{Name: "APPLICATION_NAME", Value: a.Name}, {Name: "APPLICATION_UID", Value: string(a.UID)}, {Name: "APPLICATION_GENERATION", Value: fmt.Sprint(a.Status.Operation.Generation)}, {Name: "PVC_UID", Value: string(pvc.UID)}, {Name: "POD_NAMESPACE", Value: a.Namespace}}, Ports: []corev1.ContainerPort{{Name: "https", ContainerPort: 8443}}, ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromString("https")}}}, VolumeMounts: []corev1.VolumeMount{{Name: "nginx", MountPath: "/etc/nginx/nginx.conf", SubPath: "nginx.conf", ReadOnly: true}, mount("tls", "/tls"), mount("guard", "/guard")}}
-		for _, repo := range a.Spec.Repositories {
-			name := "auth-" + repo.Name
-			p.Spec.Volumes = append(p.Spec.Volumes, secretVolume(name, repo.AuthSecret, false))
-			https.VolumeMounts = append(https.VolumeMounts, mount(name, "/auth/"+repo.Name))
-		}
-		p.Spec.Containers = append(p.Spec.Containers, https)
-		d.Spec = appsv1.DeploymentSpec{Replicas: ptr(int32(1)), Strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}, Selector: &metav1.LabelSelector{MatchLabels: selector}, Template: p}
 	}); err != nil {
 		return err
 	}
-	policy := &networkingv1.NetworkPolicy{ObjectMeta: metadata(a, a.Name)}
-	if err := r.apply(ctx, a, policy, func() {
-		policy.Spec = networkingv1.NetworkPolicySpec{PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": a.Name}}, PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}, Ingress: []networkingv1.NetworkPolicyIngressRule{{Ports: []networkingv1.NetworkPolicyPort{{Protocol: ptr(corev1.ProtocolTCP), Port: ptr(intstr.FromInt32(8443))}}}}}
+	d := &appsv1.Deployment{ObjectMeta: metadata(a, a.Name)}
+	if err := r.apply(ctx, a, d, func() {
+		selector := map[string]string{"app.kubernetes.io/name": a.Name}
+		p := corev1.PodTemplateSpec{
+			ObjectMeta: metav1.ObjectMeta{Labels: selector},
+			Spec: corev1.PodSpec{
+				AutomountServiceAccountToken:  ptr(false),
+				TerminationGracePeriodSeconds: ptr(int64(45)),
+				Volumes: []corev1.Volume{
+					{Name: "data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: a.Spec.ExistingClaim}}},
+					secretVolume("auth", a.Spec.AuthSecret, false),
+				},
+				Containers: []corev1.Container{{
+					Name:           "rest-server",
+					Image:          "docker.io/restic/rest-server@sha256:d2aff06f47eb38637dff580c3e6bce4af98f386c396a25d32eb6727ec96214a5",
+					Command:        []string{"rest-server"},
+					Args:           []string{"--path", "/data", "--listen", ":8000", "--htpasswd-file", "/auth/htpasswd", "--private-repos", "--append-only"},
+					Ports:          []corev1.ContainerPort{{Name: "http", ContainerPort: 8000}},
+					ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromString("http")}}},
+					VolumeMounts:   []corev1.VolumeMount{{Name: "data", MountPath: "/data"}, mount("auth", "/auth")},
+				}},
+			},
+		}
+		d.Spec = appsv1.DeploymentSpec{Replicas: ptr(int32(1)), Strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}, Selector: &metav1.LabelSelector{MatchLabels: selector}, Template: p}
 	}); err != nil {
 		return err
 	}
 	svc := &corev1.Service{ObjectMeta: metadata(a, a.Name)}
 	if err := r.apply(ctx, a, svc, func() {
 		svc.Spec.Selector = map[string]string{"app.kubernetes.io/name": a.Name}
-		svc.Spec.Ports = []corev1.ServicePort{{Name: "https", Port: 443, TargetPort: intstr.FromString("https"), Protocol: corev1.ProtocolTCP}}
+		svc.Spec.Ports = []corev1.ServicePort{{Name: "http", Port: 8000, TargetPort: intstr.FromString("http"), Protocol: corev1.ProtocolTCP}}
 	}); err != nil {
 		return err
 	}
@@ -181,43 +189,4 @@ func (r *Reconciler) serving(ctx context.Context, a *api.ResticApplication, pvc 
 		}
 	}
 	return nil
-}
-func nginx(a *api.ResticApplication) string {
-	s := `pid /tmp/nginx.pid;
-events {}
-http {
- access_log off;
- server_tokens off;
- client_body_temp_path /tmp/client-body;
- proxy_temp_path /tmp/proxy;
- map $remote_user $repository_backend {
-  default http://127.0.0.1:8003;
-  reader http://127.0.0.1:8002;
-  writer http://127.0.0.1:8000;
-  admin http://127.0.0.1:8001;
- }
- server {
-  listen 8443 ssl;
-  ssl_protocols TLSv1.2 TLSv1.3;
-  ssl_certificate /tls/tls.crt;
-  ssl_certificate_key /tls/tls.key;
-  client_max_body_size 0;
-  location / { return 404; }
-`
-	for _, repo := range a.Spec.Repositories {
-		s += fmt.Sprintf("  location /%s/ { auth_basic \"Restic %s\"; auth_basic_user_file /auth/%s/htpasswd; proxy_request_buffering off; proxy_read_timeout 600s; proxy_pass $repository_backend; }\n", repo.Name, repo.Name, repo.Name)
-	}
-	s += ` }
- server {
-  listen 127.0.0.1:8002;
-  client_max_body_size 0;
-`
-	for _, repo := range a.Spec.Repositories {
-		s += fmt.Sprintf("  location ~ \"^/%s/locks/[a-f0-9]{64}$\" { limit_except GET POST DELETE { deny all; } proxy_request_buffering off; proxy_read_timeout 600s; proxy_pass http://127.0.0.1:8001; }\n", repo.Name)
-	}
-	return s + `  location / { limit_except GET { deny all; } proxy_read_timeout 600s; proxy_pass http://127.0.0.1:8001; }
- }
- server { listen 127.0.0.1:8003; location / { return 403; } }
-}
-`
 }

@@ -113,6 +113,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		return again, nil
 	}
+	if a.Status.State == "Stopped" && a.Status.Operation != nil && a.Status.Operation.Result == "Failed" {
+		// Explicit start retries observation, not an uncertain data transition.
+		// The native worker refuses a retained reconstruction marker on disk.
+		a.Status.Operation = nil
+		return again, r.status(ctx, a, "Starting", "Explicit start will observe retained repository state")
+	}
 	if a.Status.Operation != nil && a.Status.Operation.Result == "Failed" {
 		_, err := r.drain(ctx, a)
 		if err != nil {
@@ -120,7 +126,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		reason := a.Status.Operation.Reason
 		if reason == "" {
-			reason = "Lifecycle operation failed or was interrupted; discard the failed target before retrying"
+			reason = "Lifecycle operation failed or was interrupted; inspect the native result before an explicit retry"
 		}
 		return again, r.status(ctx, a, "Failed", reason)
 	}
@@ -131,7 +137,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	established := op != nil && op.Result == "Succeeded"
 	pvc := new(corev1.PersistentVolumeClaim)
 	if err := r.Get(ctx, r.key(a.Spec.ExistingClaim), pvc); err != nil {
-		if established && (!apierrors.IsNotFound(err) || apierrors.IsUnexpectedServerError(err)) {
+		if op != nil && (!apierrors.IsNotFound(err) || apierrors.IsUnexpectedServerError(err)) {
 			return again, err
 		}
 		if established {
@@ -174,7 +180,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	hash, err := r.inputHash(ctx, a, pvc)
 	if err != nil {
-		if established {
+		if op != nil {
 			return again, err
 		}
 		return again, r.blocked(ctx, a, "Cannot observe configured inputs: "+err.Error())
@@ -299,8 +305,7 @@ func (r *Reconciler) completedAtStop(ctx context.Context, a *api.ResticApplicati
 }
 
 // releaseClaim is only called after deletion drainage. An ordinary stop retains
-// both the claim fence and finalizer; failed native work retains its fence even
-// when the application itself can be deleted.
+// the binding. Uncertain reconstruction remains blocked by its on-disk marker.
 func (r *Reconciler) releaseClaim(ctx context.Context, a *api.ResticApplication) error {
 	current := new(api.ResticApplication)
 	if err := r.Get(ctx, client.ObjectKeyFromObject(a), current); err != nil {
@@ -308,9 +313,6 @@ func (r *Reconciler) releaseClaim(ctx context.Context, a *api.ResticApplication)
 	}
 	if current.UID != a.UID || current.Generation != a.Generation || current.ResourceVersion != a.ResourceVersion || current.DeletionTimestamp.IsZero() {
 		return fmt.Errorf("application changed after deletion drainage")
-	}
-	if a.Status.Operation != nil && a.Status.Operation.Result != "Succeeded" {
-		return nil
 	}
 	pvc := new(corev1.PersistentVolumeClaim)
 	if err := r.Get(ctx, r.key(a.Spec.ExistingClaim), pvc); err != nil {
@@ -320,7 +322,7 @@ func (r *Reconciler) releaseClaim(ctx context.Context, a *api.ResticApplication)
 		// Also covers a restart after release and a new application acquiring it.
 		return nil
 	}
-	if op := a.Status.Operation; op != nil && op.PVCUID != string(pvc.UID) {
+	if op := a.Status.Operation; op != nil && op.PVCUID != "" && op.PVCUID != string(pvc.UID) {
 		return fmt.Errorf("claim UID changed after lifecycle admission")
 	}
 	delete(pvc.Annotations, claimOwner)
@@ -355,21 +357,23 @@ func (r *Reconciler) inputHash(ctx context.Context, a *api.ResticApplication, pv
 	s := a.Spec
 	s.Running = false
 	s.Replication = nil
+	s.AuthSecret = "" // Transport authentication does not change repository state.
 	b, _ := json.Marshal(s)
 	h := sha256.New()
 	h.Write(b)
 	h.Write([]byte(pvc.UID))
 	// Recovery is deliberately not fetched: existing valid state must work offline.
-	names := []string{a.Spec.TLSSecret}
+	var names []string
 	for _, repo := range s.Repositories {
-		names = append(names, repo.AuthSecret, repo.PasswordSecret)
+		names = append(names, repo.PasswordSecret)
 	}
 	for _, name := range names {
 		secret := new(corev1.Secret)
 		if err := r.Get(ctx, r.key(name), secret); err != nil {
 			return "", err
 		}
-		h.Write([]byte(name + string(secret.UID) + secret.ResourceVersion))
+		h.Write([]byte(name))
+		h.Write(secret.Data["password"])
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }

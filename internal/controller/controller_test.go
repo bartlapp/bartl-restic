@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	api "github.com/bartlapp/bartl-restic/api/v1alpha2"
@@ -27,7 +28,7 @@ func fixture(t *testing.T) (*Reconciler, *api.ResticApplication) {
 	if err := api.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	a := &api.ResticApplication{ObjectMeta: metav1.ObjectMeta{Name: "backup", Namespace: "test", UID: "app-uid", Generation: 1, Finalizers: []string{finalizer}}, Spec: api.Spec{Running: true, ExistingClaim: "data", TLSSecret: "tls", Image: "worker:qualified", Repositories: []api.Repository{{Name: "alpha", AuthSecret: "auth", PasswordSecret: "key"}}}}
+	a := &api.ResticApplication{ObjectMeta: metav1.ObjectMeta{Name: "backup", Namespace: "test", UID: "app-uid", Generation: 1, Finalizers: []string{finalizer}}, Spec: api.Spec{Running: true, ExistingClaim: "data", AuthSecret: "auth", Image: "worker:qualified", Repositories: []api.Repository{{Name: "alpha", PasswordSecret: "key"}}}}
 	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: a.Namespace, UID: "pvc-uid", Annotations: map[string]string{claimOwner: string(a.UID)}}}
 	objects := []client.Object{a, pvc}
 	for _, name := range []string{"tls", "auth", "key"} {
@@ -81,155 +82,55 @@ func renewTLS(t *testing.T, r *Reconciler) {
 	}
 }
 
-func TestTLSRenewalDrainsAndReadmitsBeforeServing(t *testing.T) {
-	r, a := fixture(t)
-	ctx := context.Background()
-	a = step(t, r)
-	oldHash := a.Status.Operation.InputHash
-	d := new(appsv1.Deployment)
-	if err := r.Get(ctx, r.key(a.Name), d); err != nil {
-		t.Fatal(err)
-	}
-	d.Status = appsv1.DeploymentStatus{ObservedGeneration: d.Generation, Replicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
-	if err := r.Status().Update(ctx, d); err != nil {
-		t.Fatal(err)
-	}
-	cron := &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Name: "copy", Namespace: a.Namespace, UID: "copy-cron"}}
-	if err := ctrl.SetControllerReference(a, cron, r.Scheme); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.Create(ctx, cron); err != nil {
-		t.Fatal(err)
-	}
-	copyJob := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "copy-running", Namespace: a.Namespace, UID: "copy-job"}}
-	if err := ctrl.SetControllerReference(cron, copyJob, r.Scheme); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.Create(ctx, copyJob); err != nil {
-		t.Fatal(err)
-	}
-	copyPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "copy-running-pod", Namespace: a.Namespace},
-		Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "data", VolumeSource: corev1.VolumeSource{
-			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: a.Spec.ExistingClaim},
-		}}}}}
-	if err := ctrl.SetControllerReference(copyJob, copyPod, r.Scheme); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.Create(ctx, copyPod); err != nil {
-		t.Fatal(err)
-	}
-	renewTLS(t, r)
-	a = step(t, r)
-	if a.Status.State != "Starting" || a.Status.Operation.ID != "old-operation" {
-		t.Fatalf("renewal bypassed drainage: %+v", a.Status)
-	}
-	if err := r.Get(ctx, r.key(a.Name), d); err != nil {
-		t.Fatal(err)
-	}
-	if *d.Spec.Replicas != 0 {
-		t.Fatal("renewal did not stop endpoint")
-	}
-	svc := new(corev1.Service)
-	if err := r.Get(ctx, r.key(a.Name), svc); err != nil {
-		t.Fatal(err)
-	}
-	if svc.Spec.Selector[appLabel] != "stopped-"+string(a.UID) {
-		t.Fatal("renewal did not withdraw repository access")
-	}
-	if err := r.Get(ctx, r.key(cron.Name), cron); err != nil || cron.Spec.Suspend == nil || !*cron.Spec.Suspend {
-		t.Fatalf("renewal did not suspend copies: %v", err)
-	}
-	if err := r.Get(ctx, r.key(copyJob.Name), new(batchv1.Job)); !apierrors.IsNotFound(err) {
-		t.Fatalf("renewal did not delete executing copy Job: %v", err)
-	}
-	d.Status = appsv1.DeploymentStatus{ObservedGeneration: d.Generation}
-	if err := r.Status().Update(ctx, d); err != nil {
-		t.Fatal(err)
-	}
-	a = step(t, r)
-	if a.Status.Operation.ID != "old-operation" {
-		t.Fatal("renewal admitted checks while a copy Pod still used storage")
-	}
-	if err := r.Delete(ctx, copyPod); err != nil {
-		t.Fatal(err)
-	}
-	a = step(t, r)
-	if a.Status.Operation.ID == "old-operation" || a.Status.Operation.InputHash == oldHash || a.Status.Operation.Result != "Running" {
-		t.Fatalf("renewal did not admit fresh native checks: %+v", a.Status.Operation)
-	}
-	job := new(batchv1.Job)
-	if err := r.Get(ctx, r.key(a.Status.Operation.JobName), job); err != nil {
-		t.Fatal(err)
-	}
-	job.UID = "renewal-check-job"
-	if err := r.Update(ctx, job); err != nil {
-		t.Fatal(err)
-	}
-	a = step(t, r) // Bind the Job UID.
-	a = step(t, r) // Release the suspended native worker.
-	if err := r.Get(ctx, r.key(job.Name), job); err != nil {
-		t.Fatal(err)
-	}
-	if *job.Spec.Suspend {
-		t.Fatal("renewal checks never became executable")
-	}
-	if err := r.Get(ctx, r.key(a.Name), d); err != nil || *d.Spec.Replicas != 0 {
-		t.Fatalf("endpoint reopened before native success: %v", err)
-	}
-	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
-	if err := r.Status().Update(ctx, job); err != nil {
-		t.Fatal(err)
-	}
-	a = step(t, r)
-	if a.Status.Operation.Result != "Succeeded" {
-		t.Fatal("native result not accepted")
-	}
-	a = step(t, r)
-	if err := r.Get(ctx, r.key(a.Name), d); err != nil || *d.Spec.Replicas != 1 {
-		t.Fatalf("endpoint not restarted after native checks: %v", err)
-	}
-	d.Status = appsv1.DeploymentStatus{ObservedGeneration: d.Generation, Replicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
-	if err := r.Status().Update(ctx, d); err != nil {
-		t.Fatal(err)
-	}
-	a = step(t, r)
-	if a.Status.State != "Ready" {
-		t.Fatalf("renewed endpoint not Ready: %+v", a.Status)
-	}
-}
-
-func TestTLSRenewalNeverOverridesStop(t *testing.T) {
-	for _, admitted := range []bool{false, true} {
-		t.Run(map[bool]string{false: "before admission", true: "during admission"}[admitted], func(t *testing.T) {
+func TestTLSRenewalDoesNotChangeServingOrNativeAdmission(t *testing.T) {
+	for _, state := range []string{"serving", "lifecycle", "stopped"} {
+		t.Run(state, func(t *testing.T) {
 			r, a := fixture(t)
 			ctx := context.Background()
-			renewTLS(t, r)
-			if admitted {
-				a = step(t, r)
-				if a.Status.Operation.Result != "Running" {
-					t.Fatal("fixture did not admit renewal checks")
+			if state == "lifecycle" {
+				a.Status.Operation.Result = "Running"
+				a.Status.State = "Starting"
+				job := r.lifecycleJob(a)
+				job.UID = types.UID(a.Status.Operation.JobUID)
+				job.Spec.Suspend = ptr(false)
+				if err := r.Create(ctx, job); err != nil {
+					t.Fatal(err)
+				}
+				if err := r.Status().Update(ctx, a); err != nil {
+					t.Fatal(err)
+				}
+			} else if state == "stopped" {
+				a.Spec.Running = false
+				a.Generation++
+				if err := r.Update(ctx, a); err != nil {
+					t.Fatal(err)
 				}
 			}
-			a.Spec.Running = false
-			a.Generation++
-			if err := r.Update(ctx, a); err != nil {
-				t.Fatal(err)
-			}
 			a = step(t, r)
+			before := a.DeepCopyObject().(*api.ResticApplication)
+			renewTLS(t, r)
 			a = step(t, r)
-			noEndpoint(t, r)
-			if a.Status.State != "Stopped" || a.Spec.Running {
-				t.Fatalf("renewal overrode stop: %+v", a.Status)
+			if !reflect.DeepEqual(a.Status.Operation, before.Status.Operation) {
+				t.Fatal("certificate update changed repository operation")
 			}
-			jobs := new(batchv1.JobList)
-			if err := r.List(ctx, jobs); err != nil {
-				t.Fatal(err)
-			}
-			if len(jobs.Items) != 0 {
-				t.Fatal("stopped renewal left executable native work")
-			}
-			if admitted && (a.Status.Operation == nil || a.Status.Operation.Result != "Failed") {
-				t.Fatal("stop lost interrupted admission result")
+			if state == "stopped" {
+				noEndpoint(t, r)
+				if a.Spec.Running || a.Status.State != "Stopped" {
+					t.Fatal("renewal overrode stop")
+				}
+			} else if state == "serving" {
+				d := new(appsv1.Deployment)
+				if err := r.Get(ctx, r.key(a.Name), d); err != nil {
+					t.Fatal(err)
+				}
+				if *d.Spec.Replicas != 1 {
+					t.Fatal("renewal stopped serving")
+				}
+			} else {
+				noEndpoint(t, r)
+				if a.Status.Operation.Result != "Running" {
+					t.Fatal("renewal failed unrelated native work")
+				}
 			}
 		})
 	}
@@ -334,7 +235,7 @@ func TestControllerRestartReusesSuccessfulAdmission(t *testing.T) {
 	}
 }
 
-func TestFailedAdmissionSurvivesStopAndRun(t *testing.T) {
+func TestExplicitStartRetriesNativeObservationAfterFailedOperation(t *testing.T) {
 	for _, result := range []string{"Failed", "Running"} {
 		t.Run(result, func(t *testing.T) {
 			r, a := fixture(t)
@@ -353,7 +254,6 @@ func TestFailedAdmissionSurvivesStopAndRun(t *testing.T) {
 			if a.Status.State != "Stopped" || a.Status.Operation == nil || a.Status.Operation.Result != "Failed" {
 				t.Fatalf("stop cleared failure: %+v", a.Status)
 			}
-			reason := a.Status.Operation.Reason
 			a.Spec.Running = true
 			a.Generation = 3
 			if err := r.Update(ctx, a); err != nil {
@@ -362,8 +262,8 @@ func TestFailedAdmissionSurvivesStopAndRun(t *testing.T) {
 			a = step(t, r)
 			a = step(t, r)
 			noEndpoint(t, r)
-			if a.Status.State != "Failed" || a.Status.Operation == nil || a.Status.Operation.ID != "old-operation" || a.Status.Operation.Reason != reason {
-				t.Fatalf("run cleared failed admission: %+v", a.Status)
+			if a.Status.State != "Starting" || a.Status.Operation == nil || a.Status.Operation.ID == "old-operation" || a.Status.Operation.Result != "Running" {
+				t.Fatalf("explicit start did not retry native observation: %+v", a.Status)
 			}
 		})
 	}
@@ -377,7 +277,7 @@ func idleFixture(t *testing.T) (*Reconciler, *api.ResticApplication) {
 	if err := r.Update(ctx, a); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"auth", "key"} {
+	for _, name := range []string{"key"} {
 		if err := r.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: a.Namespace}}); err != nil {
 			t.Fatal(err)
 		}
@@ -397,7 +297,7 @@ func idleFixture(t *testing.T) (*Reconciler, *api.ResticApplication) {
 	return r, a
 }
 
-func TestIdleEndpointRequiresOnlyTLSAndRetainsClaimFence(t *testing.T) {
+func TestIdleEndpointRequiresNativeAuthenticationAndRetainsClaimFence(t *testing.T) {
 	r, a := idleFixture(t)
 	a = step(t, r)
 	d := new(appsv1.Deployment)
@@ -410,8 +310,8 @@ func TestIdleEndpointRequiresOnlyTLSAndRetainsClaimFence(t *testing.T) {
 			secrets = append(secrets, volume.Secret.SecretName)
 		}
 	}
-	if len(secrets) != 1 || secrets[0] != "tls" {
-		t.Fatalf("idle endpoint needs repository credentials: %v", secrets)
+	if len(secrets) != 1 || secrets[0] != "auth" {
+		t.Fatalf("idle endpoint must retain native authentication: %v", secrets)
 	}
 	pvc := new(corev1.PersistentVolumeClaim)
 	if err := r.Get(context.Background(), r.key("data"), pvc); err != nil {
@@ -459,7 +359,7 @@ func TestIdleStopRestartRequiresFreshNativeAdmission(t *testing.T) {
 func TestAddingFirstRepositoryInvalidatesIdleAdmission(t *testing.T) {
 	r, a := idleFixture(t)
 	ctx := context.Background()
-	a.Spec.Repositories = []api.Repository{{Name: "alpha", AuthSecret: "new-auth", PasswordSecret: "new-key"}}
+	a.Spec.Repositories = []api.Repository{{Name: "alpha", PasswordSecret: "new-key"}}
 	a.Generation = 2
 	if err := r.Update(ctx, a); err != nil {
 		t.Fatal(err)
