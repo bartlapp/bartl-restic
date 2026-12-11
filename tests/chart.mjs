@@ -132,6 +132,22 @@ check('repositories derive native private usernames and independent encryption k
     assert.deepEqual(d.credentials.requirements.restic.repositories[repo.name].encryption.keys, ['password']);
   }
 });
+check('documented cluster entry preserves the selected supplied cluster', () => {
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const entry = readme.split('## Prerequisites and release')[1]?.match(/```bash\n([\s\S]*?)\n```/)?.[1];
+  assert(entry);
+  const directory = mkdtempSync(join(tmpdir(), 'restic-cluster-entry-'));
+  try {
+    mkdirSync(join(directory, 'clusters/supplied-west'), {recursive: true});
+    const entered = spawnSync('bash', ['-euc', `${entry}
+test "$PWD" = "$WORK_DIR/clusters/$CLUSTER_ID"
+test "$VALUES" = "$WORK_DIR/installation.yaml"
+test "$KUBE_CONTEXT" = supplied-context
+`], {encoding: 'utf8', env: {...process.env, WORK_DIR: directory,
+      VALUES: join(directory, 'installation.yaml'), CLUSTER_ID: 'supplied-west', KUBE_CONTEXT: 'supplied-context'}});
+    assert.equal(entered.status, 0, entered.stderr);
+  } finally { rmSync(directory, {recursive: true, force: true}); }
+});
 check('operator username handoffs preserve exact native bytes without a newline', () => {
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
   const generated = readme.match(/printf '%s' "\$\(yq -er [\s\S]*?\)" > "\$directory\/username"/)?.[0];
@@ -218,7 +234,6 @@ check('permanent cleanup captures the installed route before deletion without lo
   const uninstall = readme.match(/```bash\n(kubectl[^\n]+ delete resticapplication\/backup-restic[\s\S]*?)\n```/)?.[1];
   assert(capture && uninstall);
   assert(readme.indexOf(capture) < readme.indexOf(uninstall));
-  assert.match(readme, /For retained-state reinstall, skip this capture/);
   const directory = mkdtempSync(join(tmpdir(), 'restic-cleanup-inputs-'));
   try {
     const values = join(directory, 'installation.yaml');
