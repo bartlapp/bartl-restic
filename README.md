@@ -106,7 +106,7 @@ cd "$DEPLOYMENT_DIR"
 }
 ```
 
-For an idle endpoint, select `repositories: []` and an empty native password file; it denies all authentication. To override hostname, claim, authentication Secret, TLS Secret or routing, set the [service inputs](#helm-inputs-and-connections) before rendering.
+After the creation block has initialized the service entry, select `repositories: []` for an idle endpoint and supply an empty native password file; it denies all authentication. Set optional hostname, claim, authentication Secret, TLS Secret or routing [service inputs](#helm-inputs-and-connections) here before rendering, never by precreating an entry before the creation block.
 
 Wait for the next prompt: the selector loads the recorded deployment and normalized `CHART` path. The grouped setup above records choices and enters their directory before direnv reloads. Render the package's nonsecret declarations:
 
@@ -513,21 +513,31 @@ Use the ordinary [start block](#stop-and-start); native admission initializes th
 
 ## Connect an application
 
-Use one declared repository per logical application. The [Keycloak release records](https://github.com/bartlapp/bartl-keycloak/releases) and [Paperless release records](https://github.com/bartlapp/bartl-paperless/releases) identify their installation, identity setup, capture and reconstruction procedures. Read each consumer's recorded package version and follow its matching version-bound README, not a default-branch procedure.
+Use one declared, admitted repository per logical application. The [Keycloak release records](https://github.com/bartlapp/bartl-keycloak/releases), [Paperless release records](https://github.com/bartlapp/bartl-paperless/releases) and [Forgejo release records](https://github.com/bartlapp/bartl-forgejo/releases) identify their installation, identity setup, capture and reconstruction procedures. Read each consumer's recorded package version and follow its matching version-bound README, not a default-branch procedure. Complete its deployment-directory creation first and leave that consumer terminal at its repository-credential checkpoint.
 
-First [prepare chart-backed operations](#prepare-chart-backed-operations) for Restic, then choose the declared repository and consumer working directory. Export one append-only credential set for both capture and recovery:
+In a separate terminal, [resume the selected Restic deployment](#resume-an-existing-deployment) and [prepare chart-backed operations](#prepare-chart-backed-operations). Choose the declared repository once. Supply `CONSUMER_DIR` explicitly for a standalone/external consumer, or select `CONSUMER_DEPLOYMENT` to derive its directory from the retained placement. An explicit directory requires no consumer deployment record. Export only that repository's append-only credential set for capture and recovery:
 
 ```bash
-export REPOSITORY=paperless
-export CONSUMER_DIR="$WORK_DIR/clusters/cluster-1/applications/paperless"
+export REPOSITORY="${REPOSITORY:-paperless}"
+HANDOFF_DIR="${CONSUMER_DIR:-}"
+if [ -z "$HANDOFF_DIR" ]; then
+  export CONSUMER_DEPLOYMENT="${CONSUMER_DEPLOYMENT:-paperless}"
+  CONSUMER_INSTANCE=$(yq -er '.deployments[strenv(CONSUMER_DEPLOYMENT)].instance' "$VALUES")
+  CONSUMER_CLUSTER=$(yq -er '.deployments[strenv(CONSUMER_DEPLOYMENT)].cluster' "$VALUES")
+  HANDOFF_DIR="$WORK_DIR/clusters/$CONSUMER_CLUSTER/applications/$CONSUMER_INSTANCE"
+  if [ "$CONSUMER_DEPLOYMENT" != "$CONSUMER_INSTANCE" ]; then
+    HANDOFF_DIR="$HANDOFF_DIR/deployments/$CONSUMER_DEPLOYMENT"
+  fi
+fi
+test -d "$HANDOFF_DIR"
 REPOSITORY_URL=$(yq -er '.backup.providers[strenv(INSTANCE)].repositories[strenv(REPOSITORY)].repository' "$INSTALL_DIR/restic-connections.yaml")
 printf '%s\n' "$REPOSITORY_URL"
-mkdir "$CONSUMER_DIR/repository"
-cp "$INSTALL_DIR/protected/repositories/$REPOSITORY/"{username,restPassword,password} "$CONSUMER_DIR/repository/"
-cp "$INSTALL_DIR/protected/ca.crt" "$CONSUMER_DIR/repository/ca.crt"
+mkdir "$HANDOFF_DIR/repository"
+cp "$INSTALL_DIR/protected/repositories/$REPOSITORY/"{username,restPassword,password} "$HANDOFF_DIR/repository/"
+cp "$INSTALL_DIR/protected/ca.crt" "$HANDOFF_DIR/repository/ca.crt"
 ```
 
-Supply that declaration's URL as the consumer's `backup.repository` input and follow its runtime-Secret and backup procedure. The consumer owns capture and reconstruction; this handoff creates neither an application backup nor a new repository.
+Return to the consumer terminal and continue its credential/runtime-Secret procedure with these files. For direct backup, supply the declared URL as `backup.repository`; for composed backup, select this Restic deployment and repository at the consumer's composed branch instead. Never add a direct URL to an existing endpoint binding. Native admission owns repository initialization; do not run `restic init`. The consumer owns capture and reconstruction; this handoff creates neither an application backup nor a new repository and exports no other repository or destructive-maintenance credentials.
 
 <a id="replication-mechanism"></a>
 
@@ -898,6 +908,22 @@ Failed work remains visible and stopped. Inspect the native logs; a lost acknowl
 
 Starting condition: [retained context loaded](#load-retained-context), retained configuration/credentials/history, authorized removal and no concurrent intent writer. Chart acquisition is not required. First confirm [operator-owned maintenance has ended](#maintenance-completion-and-interruption). Read the retained claim identity from the installation record or live CR before deleting it. Stop consumer publication and finish required replication before draining the endpoint. Export required logs first. Delete the application while its controller is alive, then uninstall Helm:
 
+**Permanent retirement only:** before deleting the installed resources, capture the route's actual hostname/TLS binding below. This works without a local `restic-connections.yaml` and does not render shared settings that may already describe a replacement. For retained-state reinstall, skip this capture and the permanent certificate/DNS cleanup; retain names, certificate and Secret.
+
+```bash
+REMOVAL_ROUTE=$(kubectl --context "$KUBE_CONTEXT" -n "$NS" get ingress/backup-restic -o json)
+RESTIC_HOST=$(printf '%s' "$REMOVAL_ROUTE" | jq -er '[.spec.rules[].host] | unique |
+  if length == 1 then .[0] | strings | select(length > 0) else error("Expected one installed route hostname") end')
+TLS_SECRET=$(printf '%s' "$REMOVAL_ROUTE" | jq -er --arg host "$RESTIC_HOST" '[.spec.tls[] |
+  select(.hosts == [$host]) | .secretName] | unique |
+  if length == 1 then .[0] | strings | select(length > 0) else error("Expected one matching TLS binding") end')
+export TLS_HOST="$RESTIC_HOST"
+export DNS_HOST="$RESTIC_HOST"
+export KUBE_CONTEXT NS TLS_SECRET
+```
+
+Keep these inputs through finalization and cleanup. If the route is absent (including disabled ingress) or source access is unavailable, stop this capture; use independently retained verified endpoint/TLS bindings and inspect exact provider assignments through Base's cleanup owners instead. Do not guess from shared values/current DNS, recreate a route or restart a retired source. Missing identity/ownership blocks cleanup; unavailable source access does not authorize the live uninstall below.
+
 ```bash
 CLAIM=$(kubectl --context "$KUBE_CONTEXT" -n "$NS" get resticapplication/backup-restic -o jsonpath='{.spec.existingClaim}')
 kubectl --context "$KUBE_CONTEXT" -n "$NS" patch resticapplication/backup-restic \
@@ -919,6 +945,10 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get secrets
 ```
 
 Finalization releases only this application's claim binding after confirmed drainage. Ordinary stop retains ownership. PVC, data, Secrets and shared CRD survive supported uninstall; an incomplete reconstruction marker remains on disk and still blocks startup. A timeout requires inspection, not finalizer removal.
+
+For permanent retirement, use the installed-placement inputs captured before uninstall above, or independently retained verified bindings for an already absent source. Missing inputs block namespace/cluster disposal; do not reconstruct them from replacement settings. Skip this cleanup for retained-state reinstall.
+
+Follow Base's [application certificate removal](https://github.com/bartlapp/base-k3s/blob/main/docs/k3s.md#remove-application-certificate), keeping issuer/controller/webhook/keys available through challenge cleanup. Then follow [Remove unused service DNS assignments](https://github.com/bartlapp/base-k3s/blob/main/README.md#remove-unused-service-dns-assignments) for `RESTIC_HOST`. Retain certificates and names used by a replacement or retained-state reinstall; remove only inspected exclusively owned DNS values and verify provider plus authoritative/public absence. Namespace/data destruction still needs its separate disposition decision.
 
 ### Reinstall retained state
 

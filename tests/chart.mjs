@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {mkdtempSync, readFileSync, writeFileSync, rmSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
@@ -147,6 +147,110 @@ check('operator username handoffs preserve exact native bytes without a newline'
       });
       assert.equal(result.status, 0, result.stderr);
       assert.equal(readFileSync(join(directory, 'username'), 'utf8'), 'keycloak');
+    }
+  } finally { rmSync(directory, {recursive: true, force: true}); }
+});
+check('documented application handoff derives placement and exports only scoped inputs', () => {
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const script = readme.match(/```bash\n(export REPOSITORY=[^\n]+\nHANDOFF_DIR=[\s\S]*?)\n```/)?.[1];
+  assert(script, 'exercise the normal scoped credential handoff');
+  const directory = mkdtempSync(join(tmpdir(), 'restic-scoped-handoff-'));
+  try {
+    const providerDir = join(directory, 'provider');
+    const repositoryName = 'scoped-records';
+    const credentials = join(providerDir, 'protected/repositories', repositoryName);
+    mkdirSync(credentials, {recursive: true});
+    for (const key of ['username', 'restPassword', 'password']) writeFileSync(join(credentials, key), `${key}-retained`);
+    writeFileSync(join(providerDir, 'protected/ca.crt'), 'complete-supplied-bundle');
+    writeFileSync(join(providerDir, 'protected/htpasswd'), 'never-export');
+    const v = base(); selected(v).repositories = [{name: repositoryName}, {name: 'another'}];
+    writeFileSync(join(providerDir, 'restic-connections.yaml'), JSON.stringify(declaration(v)));
+    for (const [placement, consumer, explicit] of [
+      ['paperless', 'paperless', false], ['records-west', 'records', false], ['not-recorded', 'external', true],
+    ]) {
+      if (explicit) delete v.deployments;
+      else v.deployments = {[placement]: {instance: consumer, cluster: 'consumer-cluster'}};
+      const values = join(directory, 'installation.yaml');
+      writeFileSync(values, JSON.stringify(v));
+      const consumerDir = explicit ? join(directory, 'standalone-consumer') :
+        join(directory, 'clusters/consumer-cluster/applications', consumer,
+          ...(consumer === placement ? [] : ['deployments', placement]));
+      mkdirSync(consumerDir, {recursive: true});
+      const options = {encoding: 'utf8', env: {...process.env, WORK_DIR: directory, VALUES: values,
+        INSTANCE: 'restic', INSTALL_DIR: providerDir, REPOSITORY: repositoryName,
+        CONSUMER_DEPLOYMENT: placement, CONSUMER_DIR: explicit ? consumerDir : ''}};
+      const result = spawnSync('bash', ['-euc', script], options);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout.trim(), declaration(v).backup.providers.restic.repositories[repositoryName].repository);
+      assert.notEqual(spawnSync('bash', ['-euc', script], options).status, 0, 'a repeated export must not overwrite retained inputs');
+      assert.deepEqual(readdirSync(join(consumerDir, 'repository')).sort(), ['ca.crt', 'password', 'restPassword', 'username']);
+      for (const key of ['username', 'restPassword', 'password']) {
+        assert.equal(readFileSync(join(consumerDir, 'repository', key), 'utf8'), `${key}-retained`);
+      }
+      assert.equal(readFileSync(join(consumerDir, 'repository/ca.crt'), 'utf8'), 'complete-supplied-bundle');
+    }
+    const secondCredentials = join(providerDir, 'protected/repositories/another');
+    mkdirSync(secondCredentials);
+    for (const key of ['username', 'restPassword', 'password']) writeFileSync(join(secondCredentials, key), `${key}-second`);
+    v.deployments = Object.fromEntries(['consumer-a', 'consumer-b'].map(instance =>
+      [instance, {instance, cluster: 'consumer-cluster'}]));
+    const values = join(directory, 'installation.yaml');
+    writeFileSync(values, JSON.stringify(v));
+    for (const instance of ['consumer-a', 'consumer-b']) {
+      mkdirSync(join(directory, 'clusters/consumer-cluster/applications', instance));
+    }
+    const sequential = spawnSync('bash', ['-euc', `
+export CONSUMER_DEPLOYMENT=consumer-a REPOSITORY=scoped-records
+${script}
+export CONSUMER_DEPLOYMENT=consumer-b REPOSITORY=another
+${script}
+test -z "\${CONSUMER_DIR:-}"
+`], {encoding: 'utf8', env: {...process.env, WORK_DIR: directory, VALUES: values,
+      INSTANCE: 'restic', INSTALL_DIR: providerDir, CONSUMER_DIR: ''}});
+    assert.equal(sequential.status, 0, sequential.stderr);
+    assert.equal(readFileSync(join(directory, 'clusters/consumer-cluster/applications/consumer-a/repository/password'), 'utf8'), 'password-retained');
+    assert.equal(readFileSync(join(directory, 'clusters/consumer-cluster/applications/consumer-b/repository/password'), 'utf8'), 'password-second');
+  } finally { rmSync(directory, {recursive: true, force: true}); }
+});
+check('permanent cleanup captures the installed route before deletion without local declarations', () => {
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const capture = readme.match(/```bash\n(REMOVAL_ROUTE=[\s\S]*?)\n```/)?.[1];
+  const uninstall = readme.match(/```bash\n(kubectl[^\n]+ delete resticapplication\/backup-restic[\s\S]*?)\n```/)?.[1];
+  assert(capture && uninstall);
+  assert(readme.indexOf(capture) < readme.indexOf(uninstall));
+  assert.match(readme, /For retained-state reinstall, skip this capture/);
+  const directory = mkdtempSync(join(tmpdir(), 'restic-cleanup-inputs-'));
+  try {
+    const values = join(directory, 'installation.yaml');
+    writeFileSync(values, JSON.stringify({services: {restic: {hostname: 'replacement.example', tlsSecret: 'replacement-tls'}}}));
+    for (const scenario of ['installed', 'missing-host', 'missing-tls', 'unavailable']) {
+      const native = {spec: {rules: [{host: 'retired.example'}], tls: [{hosts: ['retired.example'], secretName: 'retired-tls'}]}};
+      if (scenario === 'missing-host') native.spec.rules = [];
+      if (scenario === 'missing-tls') native.spec.tls = [];
+      const result = spawnSync('bash', ['-euc', `
+kubectl() {
+  case " $* " in
+    *" get ingress/backup-restic -o json "*)
+      [ "$SCENARIO" != unavailable ] || return 42
+      printf '%s' "$NATIVE";;
+    *" delete "*) printf 'DESTRUCTIVE\\n' >&2;;
+  esac
+}
+helm() { printf 'DESTRUCTIVE\\n' >&2; }
+${capture}
+printf 'CAPTURE:%s|%s|%s\\n' "$DNS_HOST" "$TLS_HOST" "$TLS_SECRET"
+${uninstall}
+`], {encoding: 'utf8', env: {...process.env, KUBE_CONTEXT: 'retired-context', NS: 'retired-namespace',
+        RELEASE: 'backup', CLAIM: 'retired-claim', INSTANCE: 'restic', INSTALL_DIR: directory, VALUES: values,
+        NATIVE: JSON.stringify(native), SCENARIO: scenario, DNS_HOST: 'replacement.example', TLS_SECRET: 'replacement-tls'}});
+      if (scenario === 'installed') {
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(result.stdout, /CAPTURE:retired\.example\|retired\.example\|retired-tls/);
+        assert.match(result.stderr, /DESTRUCTIVE/);
+      } else {
+        assert.notEqual(result.status, 0);
+        assert.doesNotMatch(result.stderr, /DESTRUCTIVE/);
+      }
     }
   } finally { rmSync(directory, {recursive: true, force: true}); }
 });
