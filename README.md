@@ -74,6 +74,8 @@ export CAPACITY=20Gi
 yq -e '.packages[strenv(PACKAGE)] == null or
   (.packages[strenv(PACKAGE)].version == strenv(PACKAGE_VERSION) and
    .packages[strenv(PACKAGE)].chart == "oci://ghcr.io/bartlapp/bartl-restic")' "$VALUES" >/dev/null
+yq -e '.deployments[strenv(DEPLOYMENT)] == null' "$VALUES" >/dev/null
+yq -e '.services[strenv(INSTANCE)] == null' "$VALUES" >/dev/null
 yq -i '
   .deployments[strenv(DEPLOYMENT)] = {
     "instance": strenv(INSTANCE), "cluster": strenv(CLUSTER_ID),
@@ -328,13 +330,13 @@ Return to the workstation's selected deployment for package operations. Applicat
 
 Keep `installation.yaml` and the deployment selector. Protect the following files independently of the endpoint; runtime Kubernetes Secrets are copies, not their sole custody:
 
-| Files relative to `INSTALL_DIR` | Scope and consumer |
-| --- | --- |
-| `protected/repositories/<name>/password` | Instance-wide repository encryption key; native workers and scoped consumers. |
-| `protected/htpasswd`, `protected/repositories/<name>/{username,restPassword}` | Native endpoint authentication file and repository-scoped append-only credentials. |
-| `protected/ca.crt` | Trust bundle used by native clients and credential Secrets. |
-| `tls/{fullchain.pem,key.pem}` | Independently supplied deployment certificate/key, when used instead of target-side issuance. |
-| `protected/credentials/<secretName>/{username,restPassword,password,ca.crt}` | Supplied recovery or replication inputs, keyed by their retained Secret name. |
+| Files relative to `INSTALL_DIR`                                               | Scope and consumer                                                                            |
+| ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `protected/repositories/<name>/password`                                      | Instance-wide repository encryption key; native workers and scoped consumers.                 |
+| `protected/htpasswd`, `protected/repositories/<name>/{username,restPassword}` | Native endpoint authentication file and repository-scoped append-only credentials.            |
+| `protected/ca.crt`                                                            | Trust bundle used by native clients and credential Secrets.                                   |
+| `tls/{fullchain.pem,key.pem}`                                                 | Independently supplied deployment certificate/key, when used instead of target-side issuance. |
+| `protected/credentials/<secretName>/{username,restPassword,password,ca.crt}`  | Supplied recovery or replication inputs, keyed by their retained Secret name.                 |
 
 Materialize supplied recovery and replication inputs at `protected/credentials/<secretName>/`, using each declaration's retained `credentialsSecret`. Retrieve all four files independently; do not infer one endpoint's key or transport credential from another. Keep chart caches, rendered declarations, logs and plaintext files out of Git.
 
@@ -464,7 +466,6 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret generic "$AUTH" \
 
 Kubernetes projects the updated file; rest-server checks for changes natively, at most once per 30 seconds of requests after projection. This is not immediate revocation. Verify that the new credential succeeds and the former one is rejected before declaring withdrawal complete. For urgent revocation, stop the endpoint first and confirm drainage. There is no chart update, input-hash invalidation or repository reconstruction for password-file updates.
 
-
 ### Restart only the controller
 
 First [load retained context](#load-retained-context). No chart is needed. Keep other intent writers excluded; the controller restart must preserve the observed running or stopped selection:
@@ -509,7 +510,6 @@ helm upgrade "$RELEASE" "$CHART" --server-side=false --kube-context "$KUBE_CONTE
 ```
 
 Use the ordinary [start block](#stop-and-start); native admission initializes the added repository. Verify its backup/recovery round-trip before handing it to a consumer.
-
 
 ## Connect an application
 
@@ -1014,20 +1014,19 @@ The package still coordinates absent-state reconstruction before exposing a repo
 
 Retained startup opens the repository with native `restic cat config`; it does not rescan all history or run an integrity-check ceremony. Full checking remains deliberate maintenance. Initialization/reconstruction checks its newly produced data and snapshot correspondence before serving. Observation distinguishes absent state from partial state without maintaining a parallel repository schema.
 
-
 ## Helm inputs and connections
 
 [interface.schema.json](chart/interface.schema.json) defines static fields; [defaults.yaml](chart/defaults.yaml) supplies static defaults. Selecting `deployment` reads `deployments.<deployment>` and `packages.<package>`, checks the Helm target and chart version, then applies only `operations.deployments.<deployment>.ingressEnabled` over the selected service. Omission restores static defaults/derivation, maps merge by key, lists replace, and explicit false remains effective. Unknown selected-service fields fail; unrelated services/resources remain untouched. `running` and `replicas` are rejected in selected service values and deployment operation overrides. Restic supports one endpoint, not replica/database topology: only CR `spec.running` controls its runtime, defaulting true on new creation. Helm omits that field. Restic needs no resolved input. Without a deployment record, `instance` selects the service directly and its `release` can assert the chart version.
 
-| Input under services.<instance> | Default or purpose |
-| --- | --- |
-| hostname | restic.<dns.root>; explicit override wins |
-| release | Optional assertion matching the selected chart version |
-| existingClaim, tlsSecret, authSecret | repository, repository-tls, repository-auth; operator-owned |
-| ingress.enabled, ingress.entryPoint | true, websecure; false withdraws the supported client route, not native authentication |
-| repositories | []; each name derives a native username and <name>-repository-key |
-| repositories[].recovery | Surviving host, repository and append-only credentialsSecret |
-| replication | Independent destinations, schedules, suspension and deadlines |
+| Input under services.<instance>      | Default or purpose                                                                     |
+| ------------------------------------ | -------------------------------------------------------------------------------------- |
+| hostname                             | restic.<dns.root>; explicit override wins                                              |
+| release                              | Optional assertion matching the selected chart version                                 |
+| existingClaim, tlsSecret, authSecret | repository, repository-tls, repository-auth; operator-owned                            |
+| ingress.enabled, ingress.entryPoint  | true, websecure; false withdraws the supported client route, not native authentication |
+| repositories                         | []; each name derives a native username and <name>-repository-key                      |
+| repositories[].recovery              | Surviving host, repository and append-only credentialsSecret                           |
+| replication                          | Independent destinations, schedules, suspension and deadlines                          |
 
 Render declarations offline with the verified chart:
 
