@@ -23,7 +23,7 @@ Start with its version-1 installation record, complete resource references and r
 
 This procedure requires `ResticApplication` `v1alpha2` with CR-owned `spec.running`, endpoint-level `authSecret` and TLS owned exclusively by ingress. It uses rest-server 0.14.0 and Restic 0.19.1 with immutable runtime images. Older packages use their matching procedures; these changed CR fields require a compatible CRD or a fresh target cluster. A stable release providing this interface is required for ordinary acquisition below; explicitly retained candidates are for qualification only.
 
-Use direnv-hooked Bash and the prepared cluster directory. For an external cluster, use the shared [supplied cluster access](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#use-supplied-cluster-access) procedure; no Hetzner machine fields are needed.
+Use direnv-hooked Bash and the prepared cluster directory. For an external cluster, use the shared [supplied cluster access](https://github.com/bartlapp/bartl-app/blob/main/docs/installation-access.md#use-supplied-cluster-access) procedure; no Hetzner machine fields are needed.
 
 Select the prepared cluster directory:
 
