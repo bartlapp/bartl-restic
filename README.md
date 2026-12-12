@@ -355,7 +355,7 @@ Keep issuance and renewal with the certificate's external owner. Traefik adopts 
 
 ### Verify repository access from a client
 
-For a populated endpoint, run this round-trip on the selected verification host. It checks the public HTTPS interface, not application-consistent capture. Never substitute direct access to the backend's volume. The [reference qualification](https://github.com/bartlapp/bartl-app/blob/main/docs/reference-installation/verification.md#verify-a-repository-from-a) prepares A as this client.
+For a populated endpoint, run this round-trip on the selected verification host. It checks the public HTTPS interface, not application-consistent capture. Never substitute direct access to the backend's volume. The [reference qualification](https://github.com/bartlapp/bartl-app/blob/main/docs/reference-installation/verification.md#verify-a-repository) uses the prepared operator workstation as this client.
 
 Supply that repository's `username`, `restPassword`, independent encryption `password` and `ca.crt` in a protected directory on the client. Do not grant storage or cluster-administrator access. Select its URL from the endpoint declaration and the absolute client input directory. Keep calling-procedure inputs when already supplied:
 
