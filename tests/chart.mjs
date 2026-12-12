@@ -150,20 +150,23 @@ test "$KUBE_CONTEXT" = supplied-context
 });
 check('operator username handoffs preserve exact native bytes without a newline', () => {
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
-  const generated = readme.match(/printf '%s' "\$\(yq -er [\s\S]*?\)" > "\$directory\/username"/)?.[0];
-  const recovered = readme.match(/printf '%s' "\$REPOSITORY" > "\$directory\/username"/)?.[0];
-  assert(generated && recovered, 'exercise both documented username writers');
+  const reconstructed = readme.split('### Reconstruct endpoint authentication\n')[1]?.match(/```bash\n([\s\S]*?)\n```/)?.[1];
+  assert(reconstructed);
   const directory = mkdtempSync(join(tmpdir(), 'restic-native-username-'));
   try {
     const v = base(); selected(v).repositories = [{name: 'keycloak'}];
+    const values = join(directory, 'installation.yaml');
+    writeFileSync(values, JSON.stringify(v));
     writeFileSync(join(directory, 'restic-connections.yaml'), JSON.stringify(declaration(v)));
-    for (const script of [generated, recovered]) {
-      const result = spawnSync('bash', ['-ec', script], {
-        encoding: 'utf8', env: {...process.env, INSTANCE: 'restic', REPOSITORY: 'keycloak', INSTALL_DIR: directory, directory},
-      });
-      assert.equal(result.status, 0, result.stderr);
-      assert.equal(readFileSync(join(directory, 'username'), 'utf8'), 'keycloak');
-    }
+    const repository = join(directory, 'protected/repositories/keycloak');
+    mkdirSync(repository, {recursive: true});
+    writeFileSync(join(repository, 'password'), 'retained-encryption');
+    writeFileSync(join(repository, 'restPassword'), 'retained-transport');
+    const result = spawnSync('bash', ['-ec', reconstructed], {
+      encoding: 'utf8', env: {...process.env, INSTANCE: 'restic', INSTALL_DIR: directory, VALUES: values},
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(join(repository, 'username'), 'utf8'), 'keycloak');
   } finally { rmSync(directory, {recursive: true, force: true}); }
 });
 check('documented application handoff derives placement and exports only scoped inputs', () => {

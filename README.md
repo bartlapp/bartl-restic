@@ -165,32 +165,106 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret tls "$TLS_SECRET" \
   --cert="$INSTALL_DIR/tls/fullchain.pem" --key="$INSTALL_DIR/tls/key.pem"
 ```
 
-Supply a validating CA bundle at `INSTALL_DIR/protected/ca.crt`. For a genuinely new endpoint, create its native password file once:
+Supply a validating CA bundle at `INSTALL_DIR/protected/ca.crt`.
+
+### Prepare repository inputs
+
+This checkpoint prepares credentials only; it performs no Kubernetes writes. Each declared repository requires its own independent encryption `password` and transport `restPassword`. The `username` is the rendered repository username, not another secret. Recovered history uses the retained encryption key unchanged; never run new-key generation for recovery.
+
+With the installation's selected sibling `pass` store, declare both protected-input bindings before plaintext exists. For each repository, run this selection block first with `INPUT_KEY=password`, then with `INPUT_KEY=restPassword`:
 
 ```bash
-mkdir -p "$INSTALL_DIR/protected"
-(set -o noclobber; : > "$INSTALL_DIR/protected/htpasswd")
+set +x
+set -euo pipefail
+export INPUT_KEY="${INPUT_KEY:-password}"
+case "$INPUT_KEY" in
+  password) INPUT_SUFFIX=password ;;
+  restPassword) INPUT_SUFFIX=rest-password ;;
+  *) exit 1 ;;
+esac
+export INPUT_ID="$INSTANCE-$REPOSITORY-$INPUT_SUFFIX"
+export INPUT_OWNER_KIND=service INPUT_OWNER_ID="$INSTANCE"
+export INPUT_PURPOSE="Restic $REPOSITORY $INPUT_KEY"
+export INPUT_FILE="$INSTALL_DIR/protected/repositories/$REPOSITORY/$INPUT_KEY"
+INPUT_ENTRY=$(INPUT="$INPUT_ID" yq -r '.protectedInputs[strenv(INPUT)].credential.passEntry // ""' "$VALUES")
+export INPUT_ENTRY
 ```
 
-For each new declared repository, generate an independent encryption key and one transport password. The username comes from the declaration and equals the repository name. This password file uses native bcrypt, not Nginx's APR1 hashes:
+For each selection, follow [Retain a protected input](https://github.com/bartlapp/bartl-app/blob/main/docs/installation-access.md#retain-a-protected-input), skipping its interactive selection block and keeping these variables for binding validation. Select an explicit store entry only if no binding exists. Use its **Generate a genuinely new secret** branch only for a genuinely new credential; use its import branch for externally supplied files. Existing bindings/entries are retrieved, never regenerated or overwritten. After declaring the complete set below, follow shared [retrieval](https://github.com/bartlapp/bartl-app/blob/main/docs/installation-access.md#retrieve-protected-inputs), retaining `REQUIRED_INPUTS` and selecting each name as `INPUT` for its source/destination and decryption blocks. Retrieval silently verifies and reuses matching existing working files and decrypts only missing files, so adding a repository does not replace existing credentials:
 
 ```bash
-directory="$INSTALL_DIR/protected/repositories/$REPOSITORY"
-mkdir -p "$directory"
+REQUIRED_INPUTS=()
+while IFS= read -r name; do
+  REQUIRED_INPUTS+=("$INSTANCE-$name-password" "$INSTANCE-$name-rest-password")
+done < <(yq -r '.services[strenv(INSTANCE)].repositories[].name' "$VALUES")
+```
+
+An idle endpoint has no repository secrets; skip retrieval for that empty set. All other declared repositories require both bindings, including when reconstructing the workstation. Supplied recovery/replication credentials are separate retained inputs listed in [Retain operating and recovery inputs](#retain-operating-and-recovery-inputs); they must not be generated from the local repository's credentials.
+
+For standalone operation without `pass`, supply these same two files per repository from independently decryptable custody. Only for genuinely new repositories, native generation is:
+
+```bash
 (
+  set -euo pipefail
+  umask 077
+  directory="$INSTALL_DIR/protected/repositories/$REPOSITORY"
+  mkdir -p "$directory"
+  test ! -e "$directory/password" && test ! -L "$directory/password" || exit 1
+  test ! -e "$directory/restPassword" && test ! -L "$directory/restPassword" || exit 1
   set -o noclobber
   for key in password restPassword; do
     openssl rand -hex 32 | tr -d '\n' > "$directory/$key"
   done
-  printf '%s' "$(yq -er '.backup.providers[strenv(INSTANCE)].repositories[strenv(REPOSITORY)].username' \
-    "$INSTALL_DIR/restic-connections.yaml")" > "$directory/username"
 )
-htpasswd -iB "$INSTALL_DIR/protected/htpasswd" "$(cat "$directory/username")" < "$directory/restPassword"
-KEY=$(yq -er '.backup.providers[strenv(INSTANCE)].repositories[strenv(REPOSITORY)].passwordSecret' "$INSTALL_DIR/restic-connections.yaml")
-kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret generic "$KEY" --from-file=password="$directory/password"
 ```
 
-For recovered history, retrieve the retained keys, passwords and native password file instead; never generate another encryption key. Independently protect them before relying on runtime copies. After preparing all declared repositories (or none for an idle endpoint), create the single authentication Secret:
+Retain and verify independent custody before using these files. Do not run generation over supplied credentials or recovered history.
+
+### Reconstruct endpoint authentication
+
+The native bcrypt `htpasswd` file is derived from the selected repository transport credentials, not an independently maintained credential source. Reconstruct it for the complete declared repository set (empty means deny all). This refuses missing credentials and publishes only a completed file. It also derives each public username from the rendered declaration:
+
+```bash
+(
+  set +x
+  set -euo pipefail
+  umask 077
+  mkdir -p "$INSTALL_DIR/protected"
+  TEMP_AUTH=$(mktemp "$INSTALL_DIR/protected/htpasswd.XXXXXX")
+  trap 'rm -f "$TEMP_AUTH"' EXIT
+  yq -r '.services[strenv(INSTANCE)].repositories[].name' "$VALUES" > "$TEMP_AUTH.names"
+  trap 'rm -f "$TEMP_AUTH" "$TEMP_AUTH.names"' EXIT
+  while IFS= read -r name; do
+    directory="$INSTALL_DIR/protected/repositories/$name"
+    test -s "$directory/password" && test -s "$directory/restPassword" || exit 1
+    export SELECTED_REPOSITORY="$name"
+    username=$(yq -er '.backup.providers[strenv(INSTANCE)].repositories[strenv(SELECTED_REPOSITORY)].username' \
+      "$INSTALL_DIR/restic-connections.yaml")
+    printf '%s' "$username" > "$directory/username"
+    htpasswd -iB "$TEMP_AUTH" "$username" < "$directory/restPassword"
+  done < "$TEMP_AUTH.names"
+  test ! -L "$INSTALL_DIR/protected/htpasswd"
+  mv "$TEMP_AUTH" "$INSTALL_DIR/protected/htpasswd"
+)
+```
+
+### Create runtime credential copies
+
+Only after all declared inputs are retained and verified, create each repository's encryption Secret:
+
+```bash
+(
+  set -euo pipefail
+  while IFS= read -r REPOSITORY; do
+    export REPOSITORY
+    directory="$INSTALL_DIR/protected/repositories/$REPOSITORY"
+    KEY=$(yq -er '.backup.providers[strenv(INSTANCE)].repositories[strenv(REPOSITORY)].passwordSecret' "$INSTALL_DIR/restic-connections.yaml")
+    kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret generic "$KEY" --from-file=password="$directory/password"
+  done < <(yq -r '.services[strenv(INSTANCE)].repositories[].name' "$VALUES")
+)
+```
+
+After preparing all declared repositories (or none for an idle endpoint), create the single authentication Secret:
 
 ```bash
 AUTH=$(yq -er '.credentials.bindings[strenv(INSTANCE)].authentication.secretName' "$INSTALL_DIR/restic-connections.yaml")
@@ -320,13 +394,13 @@ Return to the workstation's selected deployment for package operations. Applicat
 
 Keep `installation.yaml` and the deployment selector. Protect the following files independently of the endpoint; runtime Kubernetes Secrets are copies, not their sole custody:
 
-| Files relative to `INSTALL_DIR`                                               | Scope and consumer                                                                            |
-| ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `protected/repositories/<name>/password`                                      | Instance-wide repository encryption key; native workers and scoped consumers.                 |
-| `protected/htpasswd`, `protected/repositories/<name>/{username,restPassword}` | Native endpoint authentication file and repository-scoped append-only credentials.            |
-| `protected/ca.crt`                                                            | Trust bundle used by native clients and credential Secrets.                                   |
-| `tls/{fullchain.pem,key.pem}`                                                 | Independently supplied deployment certificate/key, when used instead of target-side issuance. |
-| `protected/credentials/<secretName>/{username,restPassword,password,ca.crt}`  | Supplied recovery or replication inputs, keyed by their retained Secret name.                 |
+| Files relative to `INSTALL_DIR`                                              | Scope and consumer                                                                                            |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `protected/repositories/<name>/password`                                     | Instance-wide repository encryption key; native workers and scoped consumers.                                 |
+| `protected/repositories/<name>/restPassword`                                 | Retained repository-scoped append-only transport credential; `username` and `protected/htpasswd` are derived. |
+| `protected/ca.crt`                                                           | Trust bundle used by native clients and credential Secrets.                                                   |
+| `tls/{fullchain.pem,key.pem}`                                                | Independently supplied deployment certificate/key, when used instead of target-side issuance.                 |
+| `protected/credentials/<secretName>/{username,restPassword,password,ca.crt}` | Supplied recovery or replication inputs, keyed by their retained Secret name.                                 |
 
 Materialize supplied recovery and replication inputs at `protected/credentials/<secretName>/`, using each declaration's retained `credentialsSecret`. Retrieve all four files independently; do not infer one endpoint's key or transport credential from another. Keep chart caches, rendered declarations, logs and plaintext files out of Git.
 
@@ -441,11 +515,26 @@ Require no active endpoint, lifecycle or copy Pods. Static reapplication does no
 
 ### Change a transport password
 
-Start with the retained repository inputs and native password file; do not change the encryption `password`. Coordinate the new transport credential with that repository's consumers. Select `REPOSITORY`, retrieve or generate its replacement `restPassword` in protected custody, then run:
+Start with all retained repository inputs; do not change the encryption `password`. Coordinate the replacement with that repository's consumers. Select `REPOSITORY` and, for the shared store-backed path, `INPUT_KEY=restPassword` in [Prepare repository inputs](#prepare-repository-inputs). Then explicitly select a new unused entry and change only this binding's retained reference:
 
 ```bash
-directory="$INSTALL_DIR/protected/repositories/$REPOSITORY"
-htpasswd -iB "$INSTALL_DIR/protected/htpasswd" "$(cat "$directory/username")" < "$directory/restPassword"
+set +x
+set -euo pipefail
+PREVIOUS_ENTRY="$INPUT_ENTRY"
+read -r -p 'New transport password pass entry (without .gpg): ' INPUT_ENTRY
+export INPUT_ENTRY
+test -n "$INPUT_ENTRY" && test "$INPUT_ENTRY" != "$PREVIOUS_ENTRY" || exit 1
+case "$INPUT_ENTRY" in /*|*/|*.gpg|-*|~*) exit 1 ;; esac
+case "/$INPUT_ENTRY/" in */../*|*/./*|*//*) exit 1 ;; esac
+test ! -e "$PASSWORD_STORE_DIR/$INPUT_ENTRY.gpg" && test ! -L "$PASSWORD_STORE_DIR/$INPUT_ENTRY.gpg" || exit 1
+yq -i '.protectedInputs[strenv(INPUT_ID)].credential.passEntry = strenv(INPUT_ENTRY)' "$VALUES"
+```
+
+Follow the shared binding validation and new-secret generation (or import an independently supplied replacement), keeping these selected variables. Keep the former encrypted entry unchanged. After silent decryption verification, remove only the old disposable working `restPassword`, then retrieve `INPUT="$INPUT_ID"` to its retained destination through shared retrieval. Retain the updated binding and encrypted entry before publishing it. Standalone operators supply and retain the replacement through their own custody path. Do not remove the former custody entry until withdrawal and retention permit it.
+
+Run [Reconstruct endpoint authentication](#reconstruct-endpoint-authentication) for the complete declared set. This changes only the selected account's credential and preserves every other declared user's access. Then update the runtime copy:
+
+```bash
 AUTH=$(yq -er '.credentials.bindings[strenv(INSTANCE)].authentication.secretName' "$INSTALL_DIR/restic-connections.yaml")
 kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret generic "$AUTH" \
   --from-file=htpasswd="$INSTALL_DIR/protected/htpasswd" --dry-run=client -o yaml |
@@ -475,7 +564,7 @@ A stopped endpoint must still have no active endpoint, lifecycle or copy Pods. T
 
 ## Add a repository
 
-Starting condition: a healthy endpoint, [chart-backed operations prepared](#prepare-chart-backed-operations), retained native password file and an unused repository name. First [stop the endpoint](#stop-and-start) and confirm drainage. Preserve existing declarations and history. Supply `protected/ca.crt` if not already present.
+Starting condition: a healthy endpoint, [chart-backed operations prepared](#prepare-chart-backed-operations), retained credentials for every existing repository and an unused repository name. First [stop the endpoint](#stop-and-start) and confirm drainage. Preserve existing declarations and history. Supply `protected/ca.crt` if not already present.
 
 ```bash
 export REPOSITORY=paperless
@@ -486,9 +575,12 @@ helm template "$RELEASE" "$CHART" -n "$NS" -f "$VALUES" \
 RESTIC_HOST=$(yq -er '.services[strenv(INSTANCE)].endpoints.https.hostname' "$INSTALL_DIR/restic-connections.yaml")
 ```
 
-Run the new-repository credential block in [Prepare DNS, TLS and repository credentials](#prepare-dns-tls-and-repository-credentials) once for this name; do not recreate or truncate the endpoint password file. Then update only its runtime copy and apply the changed repository list:
+Follow [Prepare repository inputs](#prepare-repository-inputs) for this new name only, then [Reconstruct endpoint authentication](#reconstruct-endpoint-authentication) for all declared repositories. Create only the added repository's encryption Secret, update authentication and apply the changed repository list:
 
 ```bash
+directory="$INSTALL_DIR/protected/repositories/$REPOSITORY"
+KEY=$(yq -er '.backup.providers[strenv(INSTANCE)].repositories[strenv(REPOSITORY)].passwordSecret' "$INSTALL_DIR/restic-connections.yaml")
+kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret generic "$KEY" --from-file=password="$directory/password"
 AUTH=$(yq -er '.credentials.bindings[strenv(INSTANCE)].authentication.secretName' "$INSTALL_DIR/restic-connections.yaml")
 kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret generic "$AUTH" \
   --from-file=htpasswd="$INSTALL_DIR/protected/htpasswd" --dry-run=client -o yaml |
@@ -767,16 +859,13 @@ cp "$SOURCE_DIR/protected/ca.crt" "$INSTALL_DIR/protected/ca.crt"
 if [ -d "$SOURCE_DIR/protected/credentials" ]; then
   cp -R "$SOURCE_DIR/protected/credentials" "$INSTALL_DIR/protected/credentials"
 fi
-(set -o noclobber; : > "$INSTALL_DIR/protected/htpasswd")
 while IFS= read -r REPOSITORY; do
   export REPOSITORY
   directory="$INSTALL_DIR/protected/repositories/$REPOSITORY"
   mkdir "$directory"
   source_directory="$SOURCE_DIR/protected/repositories/$REPOSITORY"
   cp "$source_directory/password" "$directory/password"
-  printf '%s' "$REPOSITORY" > "$directory/username"
   cp "$source_directory/restPassword" "$directory/restPassword"
-  htpasswd -iB "$INSTALL_DIR/protected/htpasswd" "$REPOSITORY" < "$directory/restPassword"
   KEY=$(yq -er '.backup.providers[strenv(INSTANCE)].repositories[strenv(REPOSITORY)].passwordSecret' "$INSTALL_DIR/restic-connections.yaml")
   kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret generic "$KEY" --from-file=password="$directory/password"
   RECOVERY_SECRET=$(yq -er '.credentials.bindings[strenv(INSTANCE)].repositories[strenv(REPOSITORY)].recovery.secretName' "$INSTALL_DIR/restic-connections.yaml")
@@ -786,12 +875,35 @@ while IFS= read -r REPOSITORY; do
   kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret generic "$RECOVERY_SECRET" \
     --from-file="$RECOVERY_INPUTS/"
 done < <(yq -r '.backup.providers[strenv(INSTANCE)].repositories | keys | .[]' "$INSTALL_DIR/restic-connections.yaml")
-AUTH=$(yq -er '.credentials.bindings[strenv(INSTANCE)].authentication.secretName' "$INSTALL_DIR/restic-connections.yaml")
-kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret generic "$AUTH" \
-  --from-file=htpasswd="$INSTALL_DIR/protected/htpasswd"
 ```
 
-The target retains each original encryption key and repository-scoped transport credential. Recovery Secrets use the selected surviving endpoint's credentials. Restore replication destination Secrets before enabling schedules.
+### Retarget retained input destinations
+
+Replacement authorizes moving this instance's repository working inputs to the selected target deployment. After copying the retained bytes above, update only existing file destinations below; preserve their encrypted entries, owners and additional consumers. Standalone operation without protected-input bindings skips them. This makes later retrieval and transport rotation select the replacement rather than the retired source:
+
+```bash
+(
+  set -euo pipefail
+  case "$INSTALL_DIR" in "$WORK_DIR"/*) ;; *) exit 1 ;; esac
+  while IFS= read -r name; do
+    for key in password restPassword; do
+      case "$key" in password) suffix=password ;; restPassword) suffix=rest-password ;; esac
+      export INPUT_ID="$INSTANCE-$name-$suffix"
+      if INPUT="$INPUT_ID" yq -e '.protectedInputs | has(strenv(INPUT))' "$VALUES" >/dev/null; then
+        yq -o=json '.protectedInputs[strenv(INPUT_ID)]' "$VALUES" |
+          jq -e --arg instance "$INSTANCE" '.owner == {kind:"service",id:$instance} and
+            (.destination.file | type == "string")' >/dev/null
+        export INPUT_DESTINATION="${INSTALL_DIR#"$WORK_DIR"/}/protected/repositories/$name/$key"
+        yq -i '.protectedInputs[strenv(INPUT_ID)].destination.file = strenv(INPUT_DESTINATION)' "$VALUES"
+      fi
+    done
+  done < <(yq -r '.services[strenv(INSTANCE)].repositories[].name' "$VALUES")
+)
+```
+
+Run the shared [installation validator](https://github.com/bartlapp/bartl-app#validate-an-installation-record) before using the rebound inputs. Destination rebinding neither rotates nor regenerates credentials.
+
+The target retains each original encryption key and repository-scoped transport credential; none is regenerated. Run [Reconstruct endpoint authentication](#reconstruct-endpoint-authentication), then create only the authentication Secret using the second block in [Create runtime credential copies](#create-runtime-credential-copies). Recovery Secrets use the selected surviving endpoint's credentials. Restore replication destination Secrets before enabling schedules.
 
 Compare target PVC UID/backing PV against retained source identities: storage must be independent. Do not copy ownership annotations, failed-state markers or the source namespace's certificate Secret.
 
