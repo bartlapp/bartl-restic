@@ -147,6 +147,8 @@ dig @8.8.8.8 +short "$RESTIC_HOST" A
 
 Create the authorized A record at your DNS provider; inspect ownership before changing an existing record and correct conflicting AAAA records. Require authoritative and public answers reaching this ingress before HTTPS acceptance. Traefik terminates ordinary HTTPS; rest-server itself authenticates every backend request and enforces repository isolation and append-only access. No proxy authorization rule is involved.
 
+For hosting.de, set `DNS_HOST="$RESTIC_HOST"` and `DNS_IPV4="$INGRESS_IPV4"` in this shell and complete Base's [initial service-DNS procedure](https://github.com/bartlapp/base-k3s/blob/main/README.md#prepare-service-dns), including publication verification. Reuse the authorized zone and separate operator credential, then return here for TLS. For other selected providers, use their native record interface with the same ownership boundaries.
+
 ### Prepare the endpoint certificate
 
 The namespace must exist. In the workstation shell, retain `KUBE_CONTEXT`, `NS` and the rendered `TLS_SECRET`, and set the application hostname:
@@ -921,6 +923,8 @@ dig @8.8.8.8 +short "$RESTIC_HOST" A
 ```
 
 Require authoritative/public DNS and no conflicting AAAA before HTTPS acceptance. Keep consumer publication stopped until acceptance. The target route is enabled for TLS and repository acceptance, not certificate issuance; the controller withholds repository serving until native reconstruction succeeds.
+
+For hosting.de, set `DNS_HOST="$RESTIC_HOST"` and `DNS_IPV4="$INGRESS_IPV4"`; supply `DNS_SOURCE_IPV4` from the independently retained source routing/infrastructure assignment, not a live DNS answer. Complete Base's [Change a service address](https://github.com/bartlapp/base-k3s/blob/main/README.md#change-a-service-address), including inspection and publication/client-route verification, then return here. Preserve the existing record ID/TTL. Other selected providers retain their native interface and these ownership boundaries.
 
 ### Reconstruct and accept
 
