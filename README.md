@@ -924,7 +924,7 @@ dig @8.8.8.8 +short "$RESTIC_HOST" A
 
 Require authoritative/public DNS and no conflicting AAAA before HTTPS acceptance. Keep consumer publication stopped until acceptance. The target route is enabled for TLS and repository acceptance, not certificate issuance; the controller withholds repository serving until native reconstruction succeeds.
 
-For hosting.de, set `DNS_HOST="$RESTIC_HOST"` and `DNS_IPV4="$INGRESS_IPV4"`; supply `DNS_SOURCE_IPV4` from the independently retained source routing/infrastructure assignment, not a live DNS answer. Complete Base's [Change a service address](https://github.com/bartlapp/base-k3s/blob/main/README.md#change-a-service-address), including inspection and publication/client-route verification, then return here. Preserve the existing record ID/TTL. Other selected providers retain their native interface and these ownership boundaries.
+For hosting.de, when an independently retained source assignment is already available, set `DNS_HOST="$RESTIC_HOST"`, `DNS_IPV4="$INGRESS_IPV4"` and `DNS_SOURCE_IPV4` to that assignment, then follow Base's [Change a service address](https://github.com/bartlapp/base-k3s/blob/main/README.md#change-a-service-address). Preserve record ID/TTL and complete its publication/client-route verification before returning here.
 
 ### Reconstruct and accept
 
