@@ -392,7 +392,7 @@ Return to the workstation's selected deployment for package operations. Applicat
 
 ### Retain operating and recovery inputs
 
-Keep `installation.yaml` and the deployment selector. Protect the following files independently of the endpoint; runtime Kubernetes Secrets are copies, not their sole custody:
+Keep `installation.yaml` and the direnv deployment context file (`.envrc`). Protect the following files independently of the endpoint; runtime Kubernetes Secrets are copies, not their sole custody:
 
 | Files relative to `INSTALL_DIR`                                              | Scope and consumer                                                                                            |
 | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
@@ -416,7 +416,7 @@ In direnv-hooked Bash, enter the actual retained deployment directory. A replace
 cd "${WORK_DIR_ROOT:-$HOME/bartl}/acme/acme-installation/clusters/cluster-1/applications/restic"
 ```
 
-At the next prompt, the selector has loaded the retained deployment and cluster access. It does not acquire a chart or render package declarations.
+At the next prompt, the deployment context file has loaded the retained deployment and cluster access. It does not acquire a chart or render package declarations.
 
 ```bash
 set -euo pipefail
