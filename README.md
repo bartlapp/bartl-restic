@@ -1,35 +1,34 @@
 # Bartlized Restic backend
 
-Authenticated HTTPS repositories with native repository-scoped append-only access for both backup and recovery, independent replication and automatic endpoint reconstruction. Applications own consistent capture and application recovery; this package connects native repository operations to durable running intent.
+Run a single Restic HTTPS endpoint. Consumers use one repository-scoped append-only account for both backup and recovery. Each consumer owns consistent capture and application recovery; the endpoint serves repositories, copies history and can reconstruct itself from independent storage. The storage operator owns retention, destructive maintenance and recovery readiness.
 
-New endpoint: follow the recipe below. Existing endpoint: [resume access](#resume-an-existing-deployment), then choose an operation. Run workstation Bash, keep tracing off and stop at a failed command. Creation is not a replay or partial-state repair procedure.
+Work in direnv-hooked Bash on the workstation unless a step names another host. Keep tracing off and stop on a failed command. Do not replay creation on a partially prepared target.
 
-- [Install a new endpoint](#prerequisites-and-release)
-- [Resume an existing deployment](#resume-an-existing-deployment)
-- [Stop and start](#stop-and-start)
-- [Add a repository](#add-a-repository) and [connect an application](#connect-an-application)
-- [Replicate](#scheduled-replication), [recover files](#recover-from-the-secondary) or [replace the endpoint](#replace-an-endpoint-on-fresh-storage)
-- [Remove/reinstall](#supported-uninstall) and [maintain repositories](#native-maintenance)
+| To…                                            | Start here                                                                                                                                                                                                                            |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Deploy a new endpoint                          | [Prerequisites and release](#prerequisites-and-release), then follow the installation through HTTPS acceptance.                                                                                                                       |
+| Operate an existing endpoint                   | [Resume it](#resume-an-existing-deployment), then [stop or start it](#stop-and-start), [apply static configuration](#apply-static-configuration-and-restart-the-controller) or [maintain endpoint access](#maintain-endpoint-access). |
+| Give an application backup and recovery access | [Add a repository](#add-a-repository), then [connect the application](#connect-an-application).                                                                                                                                       |
+| Protect or recover history                     | [Retain operating inputs](#retain-operating-and-recovery-inputs), [replicate](#scheduled-replication), [restore files](#recover-from-the-secondary) or [replace the endpoint](#replace-an-endpoint-on-fresh-storage).                 |
+| Check or remove data or an endpoint            | [Native maintenance](#native-maintenance) for data; [supported uninstall and reinstall](#supported-uninstall) for the endpoint.                                                                                                       |
 
 ## Prerequisites and release
 
-Use the [operator tools](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#check-the-workstation), plus Apache `htpasswd` for bcrypt transport credentials. Repository acceptance and manual recovery need a native [Restic client](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#verification-and-recovery-clients) and jq on an operator-controlled client with HTTPS access, the repository's credentials, independent encryption key and validating CA bundle. Supply an amd64 Kubernetes cluster with registry egress, enforced NetworkPolicy and ReadWriteOnce storage supporting POSIX permissions, locking, atomic rename and fsync. Allocate repository, copy and reconstruction headroom. The supported [Base](https://github.com/bartlapp/base-k3s/blob/main/README.md) profile uses Traefik in `kube-system`, labelled `app.kubernetes.io/name=traefik`, with the `websecure` entrypoint. HTTPS terminates there; NetworkPolicy admits HTTP port 8000 only from those ingress Pods. Cluster/node administrators remain trusted. Equivalent clusters must provide that ingress profile and isolation. Public HTTP-01 access is unnecessary: prepare TLS separately through DNS-01 or supply a certificate.
+Prepare the [operator tools](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#check-the-workstation) and Apache `htpasswd`. For acceptance and recovery, use an operator-controlled client with HTTPS access, the [native Restic client](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#verification-and-recovery-clients), jq and the repository's credentials, independent encryption key and CA bundle.
 
-The supported profile retains Traefik's default 60-second request-read timeout. This limits each HTTP upload, not the complete backup; a progressing request can still exceed it. Restic normally targets 16 MiB packs, not a strict maximum object size. If a required workload encounters upload timeouts, inspect the actual request size, bandwidth and concurrent transfers before changing native pack/connection settings or ingress policy. Keep TLS verification enabled. See [Restic tuning](https://restic.readthedocs.io/en/stable/047_tuning_parameters.html) and [Traefik entrypoint timeouts](https://doc.traefik.io/traefik/reference/install-configuration/entrypoints/).
+Use an amd64 Kubernetes cluster with registry egress, enforced NetworkPolicy and ReadWriteOnce storage that supports POSIX permissions, locking, atomic rename and fsync. Allow space for repository growth, copies and reconstruction. The [Base profile](https://github.com/bartlapp/base-k3s/blob/main/README.md) provides Traefik in `kube-system`, labelled `app.kubernetes.io/name=traefik`, with the `websecure` entrypoint. An equivalent cluster must provide the same ingress profile and isolation. Traefik terminates TLS; NetworkPolicy admits backend HTTP on port 8000 only from those ingress Pods. Cluster and node administrators remain trusted.
 
-Start with the cluster's version-1 installation record, complete resource references and retained access supplied by Base or its administrator.
+Start with a version-1 installation record and complete resource references. For an external cluster, [prepare supplied cluster access](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#use-supplied-cluster-access) with its administrator's kubeconfig; no Hetzner machine fields are needed.
 
-This procedure requires `ResticApplication` `v1alpha2` with CR-owned `spec.running`, endpoint-level `authSecret` and ingress-owned TLS. It uses rest-server 0.14.0 and Restic 0.19.1 with immutable runtime images.
+This recipe requires `ResticApplication` `v1alpha2` with CR-owned `spec.running`, endpoint-level `authSecret` and ingress-owned TLS. It uses immutable images for rest-server 0.14.0 and Restic 0.19.1.
 
-Use direnv-hooked Bash and the prepared cluster directory. For an external cluster, use the shared [supplied cluster access](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#use-supplied-cluster-access) procedure; no Hetzner machine fields are needed.
-
-Enter the installation and cluster selected during prerequisite preparation:
+Enter the selected cluster:
 
 ```bash
 cd "${WORK_DIR:?Select the installation first}/clusters/${CLUSTER_ID:?Select the cluster first}"
 ```
 
-Wait for the next prompt so direnv loads the selected cluster access. Acquire the latest stable chart once and check its required interfaces:
+At the next prompt, direnv has loaded cluster access. Resolve the latest stable chart once and check its interfaces:
 
 ```bash
 set -euo pipefail
@@ -48,11 +47,11 @@ jq -e '.definitions.service.properties |
   "$CHART_STAGE/bartl-restic/interface.schema.json" >/dev/null
 ```
 
-Retain the resolved chart/version and matching procedure with the installation configuration; operation and resumption reuse that selection. Independently retain configuration, history and keys outside the covered failure domain. Before relying on backups, agree data-loss/interruption limits, source retirement, primary/secondary retention, holds, capacity and responsibility for alerts, integrity checks and restore exercises.
+Keep the chart, version and matching procedure with the installation. Resume with that selection; do not resolve latest again for ordinary operation.
 
 ## Configure a new endpoint
 
-Choose unused deployment and instance keys and a fresh namespace. Reuse a package key only when its recorded chart and version match the acquired artifact; otherwise choose an unused package key. These assignments preserve unrelated installation content. The release name in this recipe is backup. A replacement retains the original instance and uses the recovery procedure instead.
+Choose unused deployment and instance keys and a fresh namespace. Reuse a package key only if chart and version match. Use the Helm release name `backup`. To move an existing instance, [replace the endpoint](#replace-an-endpoint-on-fresh-storage) instead.
 
 ```bash
 {
@@ -98,9 +97,9 @@ cd "$DEPLOYMENT_DIR"
 }
 ```
 
-For an idle endpoint, set `repositories: []` in the newly created service entry and supply an empty native password file; it denies all authentication. Set optional hostname, claim, authentication Secret, TLS Secret or routing [inputs](#helm-inputs-and-connections) before rendering.
+For an idle endpoint, set `repositories: []` in the new service entry. The authentication step below produces an empty password file, which denies all authentication. Apply any optional [Helm overrides](#helm-inputs-and-connections) before rendering.
 
-Wait for the next prompt so direnv loads the deployment and normalized `CHART` path, then render declarations:
+At the next prompt, direnv has loaded the deployment and its `CHART` path. Render the connection declarations and create the namespace:
 
 ```bash
 helm template "$RELEASE" "$CHART" -n "$NS" -f "$VALUES" \
@@ -130,7 +129,7 @@ EOF
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get pvc "$CLAIM"
 ```
 
-WaitForFirstConsumer storage may remain Pending until scheduling. For retained-state reinstall, reuse the intact claim through that separate procedure; never attach another active installation's claim. The PVC and Secrets are operator-owned.
+A WaitForFirstConsumer claim may stay Pending until scheduling. The operator owns the claim and Secrets. Never attach another active installation's claim.
 
 ## Prepare DNS, TLS and repository credentials
 
@@ -145,35 +144,33 @@ dig @1.1.1.1 +short "$RESTIC_HOST" A
 dig @8.8.8.8 +short "$RESTIC_HOST" A
 ```
 
-Create the authorized A record at your DNS provider; inspect ownership before changing an existing record and correct conflicting AAAA records. Require authoritative and public answers reaching this ingress before HTTPS acceptance. Traefik terminates ordinary HTTPS; rest-server itself authenticates every backend request and enforces repository isolation and append-only access. No proxy authorization rule is involved.
-
-For hosting.de, set `DNS_HOST="$RESTIC_HOST"` and `DNS_IPV4="$INGRESS_IPV4"` in this shell and complete Base's [initial service-DNS procedure](https://github.com/bartlapp/base-k3s/blob/main/README.md#prepare-service-dns), including publication verification. Reuse the authorized zone and separate operator credential, then return here for TLS. For other selected providers, use their native record interface with the same ownership boundaries.
+Inspect ownership before changing DNS. Create the authorized A record and resolve conflicting AAAA records. For hosting.de, set `DNS_HOST="$RESTIC_HOST"` and `DNS_IPV4="$INGRESS_IPV4"` and follow Base's [initial service-DNS procedure](https://github.com/bartlapp/base-k3s/blob/main/README.md#prepare-service-dns), with the authorized zone and separate operator credential. For another provider, use its native record interface. Require authoritative and public answers reaching this ingress before HTTPS acceptance.
 
 ### Prepare the endpoint certificate
 
-The namespace must exist. In the workstation shell, retain `KUBE_CONTEXT`, `NS` and the rendered `TLS_SECRET`, and set the application hostname:
+In the workstation shell with the new namespace selected, export the inputs for the certificate:
 
 ```bash
 export TLS_HOST="$RESTIC_HOST"
 export KUBE_CONTEXT NS TLS_SECRET
 ```
 
-For automated issuance, follow Base's [DNS-01 cluster preparation](https://github.com/bartlapp/base-k3s/blob/main/docs/k3s.md#prepare-dns-01-issuance) for your DNS provider, then [prepare an application certificate](https://github.com/bartlapp/base-k3s/blob/main/docs/k3s.md#prepare-an-application-certificate) with these shell inputs. Continue after its Certificate is Ready and the declared TLS Secret exists. Issuance does not require enabling application ingress.
+For automated issuance, follow Base's [DNS-01 cluster preparation](https://github.com/bartlapp/base-k3s/blob/main/docs/k3s.md#prepare-dns-01-issuance), then [prepare an application certificate](https://github.com/bartlapp/base-k3s/blob/main/docs/k3s.md#prepare-an-application-certificate) with these inputs. Continue when the Certificate is Ready and the declared TLS Secret exists. Issuance needs neither application ingress nor public HTTP-01 access.
 
-Alternatively, supply an independently issued certificate/key covering `TLS_HOST` and create the declared Secret below. This path does not require cert-manager:
+Alternatively, supply a certificate and key for `TLS_HOST` and create the declared Secret without cert-manager:
 
 ```bash
 kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret tls "$TLS_SECRET" \
   --cert="$INSTALL_DIR/tls/fullchain.pem" --key="$INSTALL_DIR/tls/key.pem"
 ```
 
-Supply a validating CA bundle at `INSTALL_DIR/protected/ca.crt`.
+In either case, supply the validating CA bundle at `$INSTALL_DIR/protected/ca.crt`.
 
 ### Prepare repository inputs
 
-This checkpoint prepares credentials only; it performs no Kubernetes writes. Each declared repository requires its own independent encryption `password` and transport `restPassword`. The `username` is the rendered repository username, not another secret. Recovered history uses the retained encryption key unchanged; never run new-key generation for recovery.
+Prepare two independent values per repository: the encryption `password` and the transport `restPassword`. Recover the original encryption key for existing history. The `username` comes from the declaration and is not secret. This step makes no Kubernetes writes.
 
-With the installation's selected sibling `pass` store, declare both protected-input bindings before plaintext exists. For each repository, run this selection block first with `INPUT_KEY=password`, then with `INPUT_KEY=restPassword`:
+If you use the installation's sibling `pass` store, select each repository as `REPOSITORY` and run the block twice, first with `INPUT_KEY=password`, then with `INPUT_KEY=restPassword`. Bind both inputs before generating either:
 
 ```bash
 set +x
@@ -192,7 +189,9 @@ INPUT_ENTRY=$(INPUT="$INPUT_ID" yq -r '.protectedInputs[strenv(INPUT)].credentia
 export INPUT_ENTRY
 ```
 
-For each selection, follow [Retain a protected input](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#retain-a-protected-input), skipping its interactive selection block and keeping these variables for binding validation. Select an explicit store entry only if no binding exists. Use its **Generate a genuinely new secret** branch only for a genuinely new credential; use its import branch for externally supplied files. Existing bindings/entries are retrieved, never regenerated or overwritten. After declaring the complete set below, follow shared [retrieval](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#retrieve-protected-inputs), retaining `REQUIRED_INPUTS` and selecting each name as `INPUT` for its source/destination and decryption blocks. Retrieval silently verifies and reuses matching existing working files and decrypts only missing files, so adding a repository does not replace existing credentials:
+For each selection, [retain the binding](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#retain-a-protected-input). Skip the shared interactive selection block and keep the variables above for validation. Choose an explicit store entry only if there is no binding. Once all required bindings exist, reselect each new input and follow the shared generation or import procedure. Never regenerate or overwrite an existing entry.
+
+Build the complete input list before [retrieving protected inputs](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#retrieve-protected-inputs):
 
 ```bash
 REQUIRED_INPUTS=()
@@ -201,9 +200,9 @@ while IFS= read -r name; do
 done < <(yq -r '.services[strenv(INSTANCE)].repositories[].name' "$VALUES")
 ```
 
-An idle endpoint has no repository secrets; skip retrieval for that empty set. All other declared repositories require both bindings, including when reconstructing the workstation. Supplied recovery/replication credentials are separate retained inputs listed in [Retain operating and recovery inputs](#retain-operating-and-recovery-inputs); they must not be generated from the local repository's credentials.
+Keep `REQUIRED_INPUTS` and select each name as `INPUT` for the shared source/destination and decryption blocks. Retrieval silently verifies matching files and decrypts only missing ones. Skip retrieval if the list is empty.
 
-For standalone operation without `pass`, supply these same two files per repository from independently decryptable custody. Only for genuinely new repositories, native generation is:
+Without `pass`, supply the same files at `protected/repositories/<name>/{password,restPassword}` under `INSTALL_DIR` from independent custody. Only for a genuinely new repository, generate both files as follows:
 
 ```bash
 (
@@ -220,11 +219,11 @@ For standalone operation without `pass`, supply these same two files per reposit
 )
 ```
 
-Retain and verify independent custody before using these files. Do not run generation over supplied credentials or recovered history.
+Verify [independent custody](#retain-operating-and-recovery-inputs) before using the files.
 
 ### Reconstruct endpoint authentication
 
-The native bcrypt `htpasswd` file is derived from the selected repository transport credentials, not an independently maintained credential source. Reconstruct it for the complete declared repository set (empty means deny all). This refuses missing credentials and publishes only a completed file. It also derives each public username from the rendered declaration:
+Build the bcrypt `htpasswd` file from the complete repository list, not from separately maintained accounts. The block derives each `username`, refuses missing credentials and replaces the password file only after completion. An empty list produces a file that denies all authentication.
 
 ```bash
 (
@@ -252,7 +251,7 @@ The native bcrypt `htpasswd` file is derived from the selected repository transp
 
 ### Create runtime credential copies
 
-Only after all declared inputs are retained and verified, create each repository's encryption Secret:
+After verifying custody, create the encryption Secrets:
 
 ```bash
 (
@@ -266,7 +265,7 @@ Only after all declared inputs are retained and verified, create each repository
 )
 ```
 
-After preparing all declared repositories (or none for an idle endpoint), create the single authentication Secret:
+Create the shared transport authentication Secret, even for an idle endpoint:
 
 ```bash
 AUTH=$(yq -er '.credentials.bindings[strenv(INSTANCE)].authentication.secretName' "$INSTALL_DIR/restic-connections.yaml")
@@ -274,9 +273,9 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret generic "$AUTH" \
   --from-file=htpasswd="$INSTALL_DIR/protected/htpasswd"
 ```
 
-`--private-repos --append-only` supplies the protection boundary. A repository's account can read, add backups and manage native locks, but cannot overwrite or delete backup contents. There is no separate restore-reader role or HTTP administrator. Native locks coordinate cooperative clients, not malicious holders; never disable locking or blindly unlock. Rest-server permits a user's subrepositories too; this does not grant access to another user's repository.
+### Seed a new secondary from the primary
 
-For a **new secondary endpoint only**, give its repository a recovery source before first installation. Use a distinct instance, hostname, namespace and claim; its own encryption key remains independent. Supply the primary repository's append-only `username`, `restPassword`, `password` and `ca.crt`, not administrative access:
+Skip this step for a normal primary. For a new secondary, use a distinct instance, hostname, namespace and claim, and its own encryption key. Before first install, supply the primary repository's `username`, `restPassword`, `password` and `ca.crt` from custody. Use its append-only account, not storage administration access:
 
 ```bash
 export RECOVERY_HOST=primary.example.org
@@ -291,15 +290,15 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret generic "$RECOVERY_SECR
   --from-file="$RECOVERY_INPUTS/"
 ```
 
-The native worker initializes with copied chunker parameters, copies history and verifies the destination. A failed lookup refuses startup; only confirmed empty history permits empty initialization. Existing intact local repositories do not consult this recovery source.
+With no local repository, the worker copies the source's chunker parameters and history and checks the destination before serving. Failed source lookup blocks startup; only confirmed empty history permits empty initialization. Intact local repositories do not consult the source.
 
 ## Install and verify
 
-The native worker initializes new repositories; do not run `restic init` yourself. An idle endpoint still needs its empty authentication Secret, but no repository encryption key.
+Let the package initialize or reconstruct the repositories. Do not run `restic init` yourself.
 
 ### Create application intent
 
-Create a new application once with explicit intent. Select `INITIAL_RUNNING=false` for an initially stopped endpoint. Replacement and retained-state reinstall select new intent, never copy the source CR. If the cluster-wide CRD cannot support the target and all remaining controllers, use a new cluster.
+Select `INITIAL_RUNNING=false` to install stopped. Create a new application once, including for replacement or retained-state reinstall; never copy the source CR. If the cluster-wide CRD cannot support the target and all remaining controllers, use a new cluster.
 
 ```bash
 export INITIAL_RUNNING=true
@@ -322,13 +321,11 @@ helm template "$RELEASE" "$CHART" --namespace "$NS" -f "$VALUES" \
   kubectl --context "$KUBE_CONTEXT" create -f -
 ```
 
-`kubectl create` rejects occupied targets; do not substitute apply. Inspect CRD semantics, not just its version name. Lookup errors stop this procedure rather than implying absence. Helm's ownership metadata allows the static release to manage this CR without owning `running`.
-
-Helm patches static changes and removals against its previous manifest, leaving live `running` untouched. Unchanged values do not undo direct CR edits; restore those explicitly.
+Inspect installed CRD semantics, not just its version name. Lookup errors stop creation; an occupied target is not an update request. Do not substitute `kubectl apply`. The ownership annotations let Helm manage static fields without taking over `spec.running`.
 
 ### Install static configuration
 
-Install without resetting the precreated intent:
+Install static configuration without resetting intent:
 
 ```bash
 helm install "$RELEASE" "$CHART" --server-side=false --kube-context "$KUBE_CONTEXT" -n "$NS" -f "$VALUES" \
@@ -345,28 +342,22 @@ fi
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get pods,service
 ```
 
-Helm waits for controller infrastructure, not application acceptance. Native condition waits check the observed generation against the live object; the JSON check also verifies acknowledgement. An initially stopped endpoint must have no executing endpoint/lifecycle/copy Pods. For running endpoints require current-generation Ready and trusted HTTPS. An idle endpoint rejects unauthenticated requests with HTTP 401:
+Helm waits for the controller, not the endpoint. Require the condition and acknowledgement for the current CR generation. If installed stopped, require no executing endpoint, lifecycle or copy Pods. If running, check trusted HTTPS: use the client round-trip below for a populated endpoint; for an idle endpoint, run this from a client that trusts the endpoint certificate and require HTTP 401:
 
 ```bash
 curl --silent --show-error -o /dev/null -w '%{http_code}\n' "https://$RESTIC_HOST/"
 ```
 
-### Certificate renewal
-
-Keep issuance and renewal with the certificate's external owner. Traefik adopts the configured TLS Secret without restarting rest-server or changing repository admission, native work or intentional stop. Verify the new leaf certificate at the real HTTPS endpoint using Base's [renewal check](https://github.com/bartlapp/base-k3s/blob/main/docs/k3s.md#check-renewal-and-endpoint-adoption), with normal hostname and chain verification. Existing transfers must finish successfully; a Certificate Ready condition alone does not establish endpoint adoption.
-
 ### Verify repository access from a client
 
-For a populated endpoint, run this round-trip on the selected verification host. It checks the public HTTPS interface, not application-consistent capture. Never substitute direct access to the backend's volume. The [reference qualification](https://github.com/bartlapp/bartl-app/blob/main/records/reference-installation/verification.md#verify-a-repository) uses the prepared operator workstation as this client.
+Verify backup, restore and byte equality over public HTTPS, not through the volume. This checks the repository, not application-consistent capture. The [reference qualification](https://github.com/bartlapp/bartl-app/blob/main/records/reference-installation/verification.md#verify-a-repository) uses the prepared workstation as the client.
 
-Supply that repository's `username`, `restPassword`, independent encryption `password` and `ca.crt` in a protected directory on the client. Do not grant storage or cluster-administrator access. Select its URL from the endpoint declaration and the absolute client input directory. Keep calling-procedure inputs when already supplied:
+Put this repository's `username`, `restPassword`, `password` and `ca.crt` in a protected directory on the selected client. Use the declared URL and the absolute client path; keep these variables if the calling procedure already set them:
 
 ```bash
 export REPOSITORY_URL=rest:https://restic.acme.fke.systems/keycloak/
 export REPOSITORY_INPUTS="$HOME/bartl-verification/keycloak"
 ```
-
-On that client, execute:
 
 ```bash
 (
@@ -388,37 +379,39 @@ On that client, execute:
 )
 ```
 
-Keep the point until retention authorizes deletion. Hand consumers only their repository URL, append-only transport credential, encryption key and validating CA. Transport credentials alone cannot decrypt history.
+Keep the test point until retention authorizes deletion. [Connect consumers](#connect-an-application) with the tested repository access. Return to the workstation's deployment shell for package operations.
 
-Return to the workstation's selected deployment for package operations. Application capture/reconstruction uses packaged native workers. [Repository maintenance](#native-maintenance) uses separately protected filesystem access and native commands, never the application-facing HTTP endpoint.
+If uploads time out, inspect actual request size, bandwidth and concurrent transfers before changing native pack/connection settings or ingress policy. Traefik's default 60-second read timeout applies to each request, not the whole backup; even a progressing upload can exceed it. Restic targets 16 MiB packs, not a hard maximum. Keep TLS verification enabled. See [Restic tuning](https://restic.readthedocs.io/en/stable/047_tuning_parameters.html) and [Traefik entrypoint timeouts](https://doc.traefik.io/traefik/reference/install-configuration/entrypoints/).
 
 ### Retain operating and recovery inputs
 
-Keep `installation.yaml` and the direnv deployment context file (`.envrc`). Protect the following files independently of the endpoint; runtime Kubernetes Secrets are copies, not their sole custody:
+Agree permitted data loss and interruption, source retirement, primary and secondary retention, holds, capacity and owners for alerts, integrity checks and restore exercises before relying on backups.
 
-| Files relative to `INSTALL_DIR`                                              | Scope and consumer                                                                                            |
-| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `protected/repositories/<name>/password`                                     | Instance-wide repository encryption key; native workers and scoped consumers.                                 |
-| `protected/repositories/<name>/restPassword`                                 | Retained repository-scoped append-only transport credential; `username` and `protected/htpasswd` are derived. |
-| `protected/ca.crt`                                                           | Trust bundle used by native clients and credential Secrets.                                                   |
-| `tls/{fullchain.pem,key.pem}`                                                | Independently supplied deployment certificate/key, when used instead of target-side issuance.                 |
-| `protected/credentials/<secretName>/{username,restPassword,password,ca.crt}` | Supplied recovery or replication inputs, keyed by their retained Secret name.                                 |
+Keep `installation.yaml`, the deployment `.envrc`, immutable chart and images, cluster access, DNS authorization and secondary history independently available outside the primary failure and administrative domain. Keep the source PVC UID and backing PV identity available for the replacement storage check. Kubernetes Secrets are runtime copies; keep these inputs independently available too:
 
-Materialize supplied recovery and replication inputs at `protected/credentials/<secretName>/`, using each declaration's retained `credentialsSecret`. Retrieve all four files independently; do not infer one endpoint's key or transport credential from another. Keep chart caches, rendered declarations, logs and plaintext files out of Git.
+| Path under `INSTALL_DIR`                                                     | Contents                                                                                                                                                          |
+| ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `protected/repositories/<name>/password`                                     | Encryption key for this repository on the instance.                                                                                                               |
+| `protected/repositories/<name>/restPassword`                                 | Append-only transport password. The `username` and `protected/htpasswd` are derived.                                                                              |
+| `protected/ca.crt`                                                           | CA bundle for native clients and credential Secrets.                                                                                                              |
+| `tls/{fullchain.pem,key.pem}`                                                | Certificate and key, when supplied instead of target-side issuance.                                                                                               |
+| `protected/credentials/<secretName>/{username,restPassword,password,ca.crt}` | Supplied recovery or replication inputs, under the declared `credentialsSecret` name. Retrieve all four; do not derive one endpoint's credentials from another's. |
 
-Keep an independently decryptable custody copy of this complete input set, the selected immutable chart/images, cluster access, DNS authorization and secondary history outside the primary failure/admin domain. No `pass` installation is required: use the customer-authorized encrypted store or offline encrypted medium and document how its successor retrieves the files into these exact protected paths. Keep its decryption key and access grants usable without the lost workstation, cluster or endpoint. Before handover, have the successor retrieve the retained files without displaying secrets, use the scoped reader and encryption key to restore an older point from the secondary, and verify a new writer/reader round-trip on the accepted endpoint. Retain the tested access references, package identities, primary/secondary URLs, namespace/release/claim bindings, retention/hold decisions and named operating/alerting owners with the installation record. A copy that only its original author can decrypt is not custody.
+Use the authorized encrypted store or offline encrypted medium; `pass` is optional. Document retrieval into these paths and ensure the successor can decrypt without the original workstation, cluster or endpoint. Keep chart caches, rendered declarations, logs and plaintext out of Git.
+
+Before handover, have the successor retrieve inputs without displaying secrets, [restore an older secondary point](#recover-from-the-secondary) and [verify a new backup and restore](#verify-repository-access-from-a-client) on the accepted endpoint. Retain the tested access references, package identities, URLs, namespace/release/claim bindings, retention and hold decisions and named owners with the installation record.
 
 ## Resume an existing deployment
 
 ### Load retained context
 
-In direnv-hooked Bash, enter the actual retained deployment directory. A replacement uses its nested `applications/<instance>/deployments/<deployment>` directory.
+Enter the retained deployment directory. For a replacement, use `applications/<instance>/deployments/<deployment>` under the selected cluster.
 
 ```bash
 cd "${WORK_DIR_ROOT:-$HOME/bartl}/acme/acme-installation/clusters/cluster-1/applications/restic"
 ```
 
-At the next prompt, the deployment context file has loaded the retained deployment and cluster access. It does not acquire a chart or render package declarations.
+At the next prompt, direnv has loaded the deployment and cluster access:
 
 ```bash
 set -euo pipefail
@@ -427,17 +420,17 @@ umask 077
 
 ### Inspect an installed endpoint
 
-After loading context, inspect the live application when it is expected to exist. This needs cluster access, not the package chart:
+Inspect the live application without acquiring a chart:
 
 ```bash
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get resticapplication/backup-restic -o yaml
 ```
 
-A missing resource during ordinary operation is an error, not permission to initialize or reinstall it. For deliberate retained-state reinstall, continue at [Reinstall retained state](#reinstall-retained-state) without this inspection.
+Unexpected absence is an error, not permission to create an application. If you deliberately uninstalled it and kept its data, use [Reinstall retained state](#reinstall-retained-state) instead.
 
 ### Prepare chart-backed operations
 
-After [loading retained context](#load-retained-context), reacquire the recorded package only if its cache is absent, then refresh its connection declarations. Run this preparation for the selected deployment before the Helm/declaration operations below; it creates no credentials, claims or cluster resources. Restore protected files from independent custody only for operations that need them.
+After [loading retained context](#load-retained-context), run this for the selected deployment before using Helm or reading connection declarations. It reacquires the recorded package only when missing, then renders declarations offline. Retrieve protected files only as needed for the chosen operation.
 
 ```bash
 if [ ! -d "$CHART" ]; then
@@ -455,15 +448,11 @@ TLS_SECRET=$(yq -er '.credentials.bindings[strenv(INSTANCE)].tls.secretName' "$I
 CLAIM=$(yq -er '.storage.claims[strenv(INSTANCE)].repository.claimName' "$INSTALL_DIR/restic-connections.yaml")
 ```
 
-The selected chart resolves the retained deployment, checks its namespace, release and package version against Helm, and applies only static `ingressEnabled` overrides. Runtime intent belongs solely to the application CR. Direct `instance` selection remains available for standalone values without a deployment record. Repeat chart preparation only for static Helm/declaration operations after switching deployments.
-
-Continue with the selected operation.
-
 ## Stop and start
 
-First [load retained context](#load-retained-context). No chart preparation, connection rendering or installation-value change is needed. Export needed lifecycle/copy logs before stopping: ending active work may delete Jobs and their Pods. Keep other operators/reconcilers from changing intent during the operation.
+[Load retained context](#load-retained-context); no chart or configuration change is needed. Exclude other intent writers. Finish required publications and copies, and export needed logs before stop can remove their Jobs and Pods. An interrupted transfer can already have received HTTP success headers; require native command success and verified complete data.
 
-First finish or cancel [operator-owned maintenance](#maintenance-completion-and-interruption) and confirm its execution has ended; stopping the endpoint does not cancel a client on another host.
+Confirm that [operator-owned maintenance](#maintenance-completion-and-interruption) has ended. Stopping the endpoint does not cancel external work.
 
 ```bash
 kubectl --context "$KUBE_CONTEXT" -n "$NS" patch resticapplication/backup-restic \
@@ -475,7 +464,7 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get resticapplication/backup-restic -
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get pods,jobs,cronjobs
 ```
 
-Require no active endpoint, lifecycle or copy Pods. Stop withdraws serving, suspends copy admission and safely ends active native work. Incomplete mutation remains failed; an unambiguously bound completed native success may be retained, but cannot reopen writers while stopped. A stop request or unreachable API is not confirmed retirement. An already admitted endpoint can continue serving through API observation loss indefinitely; independent retirement is required if confirmed drainage is unavailable.
+Require no active endpoint, lifecycle or copy Pods. Stop withdraws Service access, scales down serving and suspends copy admission. Keep the controller available to end native workloads and confirm drainage. Incomplete work remains failed; an unambiguously matched native success may be retained, but cannot reopen writers while stopped.
 
 Start the same deployment again:
 
@@ -488,19 +477,17 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get resticapplication/backup-restic -
     any(.status.conditions[]; .type == "Ready" and .status == "True" and .observedGeneration == $g)'
 ```
 
-The worker opens retained repositories natively before serving again. Ordinary process/controller restart while running uses retained state without reinitializing it or consulting recovery sources.
+The worker opens retained repositories natively before serving. Ordinary restarts while running use retained state without reinitializing or consulting a recovery source.
 
 ### Established-serving withdrawal
 
-Keep the controller available until it withdraws Service access, scales the endpoint down and confirms workload termination. After interruption it reconciles the retained stop intent.
-
-Kubernetes can restart the configured rest-server container during API observation loss, with native authentication, private repositories and append-only enforcement intact. Admitted native workers also continue until Kubernetes terminates them or the command finishes. Stop can interrupt transfers after HTTP success headers; require native command success and verified complete data. Finish required publication and replication before stopping. If drainage cannot be confirmed, independently retire the source before activating a replacement.
+A stop request or unreachable API is not proof of drainage. During API observation loss, an admitted endpoint can continue serving indefinitely, including a native container restart with authentication, isolation and append-only enforcement intact. Admitted workers also continue until they finish or Kubernetes terminates them. When observation returns, the controller reconciles the retained stop intent. If drainage cannot be confirmed, independently isolate the source before activating a replacement.
 
 ## Apply static configuration and restart the controller
 
 ### Reapply the selected package while stopped
 
-Use this for deliberate static configuration changes to the same recorded package, not a release upgrade. First [stop the endpoint](#stop-and-start) and confirm drainage, then [prepare chart-backed operations](#prepare-chart-backed-operations). Edit only the intended static settings in the retained installation record, or leave it unchanged to reapply them. Do not recreate the application or set `running` through Helm.
+[Stop the endpoint](#stop-and-start) and confirm drainage, then [prepare chart-backed operations](#prepare-chart-backed-operations). Edit only the intended static settings, or leave them unchanged to reapply the recorded package. This is not a release upgrade. Do not recreate the CR: Helm patches changes and removals against its previous manifest, leaves live `spec.running` untouched and does not undo direct CR edits when values are unchanged. Restore such edits explicitly.
 
 ```bash
 helm upgrade "$RELEASE" "$CHART" --server-side=false --kube-context "$KUBE_CONTEXT" -n "$NS" --reset-values -f "$VALUES" \
@@ -513,41 +500,11 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get resticapplication/backup-restic -
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get pods,jobs,cronjobs
 ```
 
-Require no active endpoint, lifecycle or copy Pods. Static reapplication does not authorize starting the endpoint.
-
-### Change a transport password
-
-Start with all retained repository inputs; do not change the encryption `password`. Coordinate the replacement with that repository's consumers. Select `REPOSITORY` and, for the shared store-backed path, `INPUT_KEY=restPassword` in [Prepare repository inputs](#prepare-repository-inputs). Then explicitly select a new unused entry and change only this binding's retained reference:
-
-```bash
-set +x
-set -euo pipefail
-PREVIOUS_ENTRY="$INPUT_ENTRY"
-read -r -p 'New transport password pass entry (without .gpg): ' INPUT_ENTRY
-export INPUT_ENTRY
-test -n "$INPUT_ENTRY" && test "$INPUT_ENTRY" != "$PREVIOUS_ENTRY" || exit 1
-case "$INPUT_ENTRY" in /*|*/|*.gpg|-*|~*) exit 1 ;; esac
-case "/$INPUT_ENTRY/" in */../*|*/./*|*//*) exit 1 ;; esac
-test ! -e "$PASSWORD_STORE_DIR/$INPUT_ENTRY.gpg" && test ! -L "$PASSWORD_STORE_DIR/$INPUT_ENTRY.gpg" || exit 1
-yq -i '.protectedInputs[strenv(INPUT_ID)].credential.passEntry = strenv(INPUT_ENTRY)' "$VALUES"
-```
-
-Follow the shared binding validation and new-secret generation (or import an independently supplied replacement), keeping these selected variables. Keep the former encrypted entry unchanged. After silent decryption verification, remove only the old disposable working `restPassword`, then retrieve `INPUT="$INPUT_ID"` to its retained destination through shared retrieval. Retain the updated binding and encrypted entry before publishing it. Standalone operators supply and retain the replacement through their own custody path. Do not remove the former custody entry until withdrawal and retention permit it.
-
-Run [Reconstruct endpoint authentication](#reconstruct-endpoint-authentication) for the complete declared set. This changes only the selected account's credential and preserves every other declared user's access. Then update the runtime copy:
-
-```bash
-AUTH=$(yq -er '.credentials.bindings[strenv(INSTANCE)].authentication.secretName' "$INSTALL_DIR/restic-connections.yaml")
-kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret generic "$AUTH" \
-  --from-file=htpasswd="$INSTALL_DIR/protected/htpasswd" --dry-run=client -o yaml |
-  kubectl --context "$KUBE_CONTEXT" -n "$NS" apply -f -
-```
-
-Kubernetes projects the updated file; rest-server checks for changes natively, at most once per 30 seconds of requests after projection. This is not immediate revocation. Verify that the new credential succeeds and the former one is rejected before declaring withdrawal complete. For urgent revocation, stop the endpoint first and confirm drainage. There is no chart update, input-hash invalidation or repository reconstruction for password-file updates.
+Require no active endpoint, lifecycle or copy Pods. Start only by changing intent explicitly.
 
 ### Restart only the controller
 
-First [load retained context](#load-retained-context). No chart is needed. Keep other intent writers excluded; the controller restart must preserve the observed running or stopped selection:
+[Load retained context](#load-retained-context); no chart is needed. Exclude other intent writers and check that restart preserves the selected run state:
 
 ```bash
 CONDITION=$(kubectl --context "$KUBE_CONTEXT" -n "$NS" get resticapplication/backup-restic -o json |
@@ -562,11 +519,11 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get resticapplication/backup-restic -
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get pods,jobs,cronjobs
 ```
 
-A stopped endpoint must still have no active endpoint, lifecycle or copy Pods. To resume it, use the ordinary [start block](#stop-and-start), then repeat [repository access verification](#verify-repository-access-from-a-client).
+If stopped, require no active endpoint, lifecycle or copy Pods. To resume, [start explicitly](#stop-and-start) and repeat [client verification](#verify-repository-access-from-a-client).
 
 ## Add a repository
 
-Starting condition: a healthy endpoint, [chart-backed operations prepared](#prepare-chart-backed-operations), retained credentials for every existing repository and an unused repository name. First [stop the endpoint](#stop-and-start) and confirm drainage. Preserve existing declarations and history. Supply `protected/ca.crt` if not already present.
+Start with a healthy endpoint, [current connection declarations](#prepare-chart-backed-operations), retained inputs for existing repositories and an unused name. Supply `protected/ca.crt` if missing. [Stop the endpoint](#stop-and-start) and confirm drainage before changing the list:
 
 ```bash
 export REPOSITORY=paperless
@@ -577,7 +534,7 @@ helm template "$RELEASE" "$CHART" -n "$NS" -f "$VALUES" \
 RESTIC_HOST=$(yq -er '.services[strenv(INSTANCE)].endpoints.https.hostname' "$INSTALL_DIR/restic-connections.yaml")
 ```
 
-Follow [Prepare repository inputs](#prepare-repository-inputs) for this new name only, then [Reconstruct endpoint authentication](#reconstruct-endpoint-authentication) for all declared repositories. Create only the added repository's encryption Secret, update authentication and apply the changed repository list:
+[Prepare credentials](#prepare-repository-inputs) for the new name only, then [rebuild authentication](#reconstruct-endpoint-authentication) for the complete list. Create only the new encryption Secret, update authentication and apply the list:
 
 ```bash
 directory="$INSTALL_DIR/protected/repositories/$REPOSITORY"
@@ -591,13 +548,13 @@ helm upgrade "$RELEASE" "$CHART" --server-side=false --kube-context "$KUBE_CONTE
   --set-string deployment="$DEPLOYMENT" --wait=legacy --timeout=5m
 ```
 
-Use the ordinary [start block](#stop-and-start); native admission initializes the added repository. Verify its backup/recovery round-trip before handing it to a consumer.
+[Start the endpoint](#stop-and-start) to initialize the new repository. [Verify it from a client](#verify-repository-access-from-a-client) before handing it to a consumer.
 
 ## Connect an application
 
-Use one declared, admitted repository per logical application. The [Keycloak release records](https://github.com/bartlapp/bartl-keycloak/releases), [Paperless release records](https://github.com/bartlapp/bartl-paperless/releases) and [Forgejo release records](https://github.com/bartlapp/bartl-forgejo/releases) identify their installation, identity setup, capture and reconstruction procedures. Read each consumer's recorded package version and follow its matching version-bound README, not a default-branch procedure. Complete its deployment-directory creation first and leave that consumer terminal at its repository-credential checkpoint.
+Use one admitted repository per logical application. Follow the consumer README matching its recorded release ([Keycloak](https://github.com/bartlapp/bartl-keycloak/releases), [Paperless](https://github.com/bartlapp/bartl-paperless/releases), [Forgejo](https://github.com/bartlapp/bartl-forgejo/releases)). Leave that terminal at the repository-credential checkpoint, with the consumer directory already created.
 
-In a separate terminal, [resume the selected Restic deployment](#resume-an-existing-deployment) and [prepare chart-backed operations](#prepare-chart-backed-operations). Choose the declared repository once. Supply `CONSUMER_DIR` explicitly for a standalone/external consumer, or select `CONSUMER_DEPLOYMENT` to derive its directory from the retained placement. An explicit directory requires no consumer deployment record. Export only that repository's append-only credential set for capture and recovery:
+In another terminal, [resume Restic](#resume-an-existing-deployment) and [render its current connections](#prepare-chart-backed-operations). Select `REPOSITORY` and either `CONSUMER_DEPLOYMENT` (derive the retained placement) or the actual `CONSUMER_DIR` (no consumer record required). The block prints the URL and copies only that repository's credentials, encryption key and CA:
 
 ```bash
 export REPOSITORY="${REPOSITORY:-paperless}"
@@ -619,13 +576,51 @@ cp "$INSTALL_DIR/protected/repositories/$REPOSITORY/"{username,restPassword,pass
 cp "$INSTALL_DIR/protected/ca.crt" "$HANDOFF_DIR/repository/ca.crt"
 ```
 
-Return to the consumer terminal and continue its credential/runtime-Secret procedure with these files. For direct backup, supply the declared URL as `backup.repository`; for composed backup, select this Restic deployment and repository at the consumer's composed branch instead. Never add a direct URL to an existing endpoint binding. Native admission owns repository initialization; do not run `restic init`. The consumer owns capture and reconstruction; this handoff creates neither an application backup nor a new repository and exports no other repository or destructive-maintenance credentials.
+Return to the consumer terminal and continue its credential and Secret setup. For direct backup, set `backup.repository` to the printed URL. For composed backup, select the Restic deployment and repository instead; never add a direct URL to an existing endpoint binding. Follow the consumer's procedure to capture and verify a recovery point.
+
+Rest-server enforces authentication, private repositories and append-only access with `--private-repos --append-only`, not a proxy authorization rule. The account can read, add backups and manage native locks, including in its own subrepositories, but cannot overwrite or delete backup contents or access another user's repository. There is no separate restore-reader role or HTTP administrator. Transport credentials alone cannot decrypt history. Native locks coordinate cooperative clients; do not disable locking or blindly unlock. Consumers get no maintenance access.
+
+## Maintain endpoint access
+
+### Certificate renewal
+
+The external certificate owner renews it. Traefik adopts the updated TLS Secret without restarting rest-server, changing repository access or disturbing intentional stop. Verify the served leaf certificate with Base's [renewal check](https://github.com/bartlapp/base-k3s/blob/main/docs/k3s.md#check-renewal-and-endpoint-adoption), with normal hostname and chain verification. Require successful transfers already in progress; Certificate Ready alone does not establish adoption.
+
+### Change a transport password
+
+Prepare the [connection declarations](#prepare-chart-backed-operations) and all retained repository inputs. Coordinate with affected consumers. Keep the encryption `password` unchanged. With `pass`, use the selection block in [Prepare repository inputs](#prepare-repository-inputs) for this `REPOSITORY` with `INPUT_KEY=restPassword`. Change only this binding to a new unused entry:
+
+```bash
+set +x
+set -euo pipefail
+PREVIOUS_ENTRY="$INPUT_ENTRY"
+read -r -p 'New transport password pass entry (without .gpg): ' INPUT_ENTRY
+export INPUT_ENTRY
+test -n "$INPUT_ENTRY" && test "$INPUT_ENTRY" != "$PREVIOUS_ENTRY" || exit 1
+case "$INPUT_ENTRY" in /*|*/|*.gpg|-*|~*) exit 1 ;; esac
+case "/$INPUT_ENTRY/" in */../*|*/./*|*//*) exit 1 ;; esac
+test ! -e "$PASSWORD_STORE_DIR/$INPUT_ENTRY.gpg" && test ! -L "$PASSWORD_STORE_DIR/$INPUT_ENTRY.gpg" || exit 1
+yq -i '.protectedInputs[strenv(INPUT_ID)].credential.passEntry = strenv(INPUT_ENTRY)' "$VALUES"
+```
+
+Keep those variables for shared binding validation, then generate or import the replacement. After silent decryption verification, remove only the old working `restPassword` and use shared retrieval with `INPUT="$INPUT_ID"`. Without `pass`, supply the replacement from your authorized custody. Retain the new input and binding before deploying it; keep the former custody entry until withdrawal and retention permit deletion.
+
+[Rebuild the password file](#reconstruct-endpoint-authentication) for the full list so other accounts retain access. Update the runtime copy without Helm:
+
+```bash
+AUTH=$(yq -er '.credentials.bindings[strenv(INSTANCE)].authentication.secretName' "$INSTALL_DIR/restic-connections.yaml")
+kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret generic "$AUTH" \
+  --from-file=htpasswd="$INSTALL_DIR/protected/htpasswd" --dry-run=client -o yaml |
+  kubectl --context "$KUBE_CONTEXT" -n "$NS" apply -f -
+```
+
+After Kubernetes projects the file, rest-server checks it on requests at most once per 30 seconds. Verify the new credential succeeds and the former one fails; this is not immediate revocation. For urgent revocation, [stop first](#stop-and-start) and confirm drainage. Reload does not reconstruct repositories or invalidate repository input identity.
 
 ## Scheduled replication
 
-Starting condition: both endpoints are usable, with independent storage, credentials and TLS. For a new secondary, its recovery declaration selects the primary and that repository's append-only credential; automatic initialization copies chunker parameters and history into its own independent key. Once established, intact secondary startup needs no primary access. Never initialize an existing secondary manually.
+Start with two working endpoints with independent storage, credentials and TLS. For a new secondary, follow [Seed a new secondary from the primary](#seed-a-new-secondary-from-the-primary) during installation.
 
-On the primary, first [prepare chart-backed operations](#prepare-chart-backed-operations), then choose an unused copy name, local repository, secondary host/repository and independently recovered destination input directory. It contains the secondary's repository-scoped append-only username, restPassword, password and ca.crt. Keep the same inputs independently available for secondary recovery.
+On the primary, [prepare chart-backed operations](#prepare-chart-backed-operations). Choose an unused copy name, the local repository, secondary host and repository, and the schedule and deadline. Materialize the secondary's `username`, `restPassword`, `password` and `ca.crt` from independent custody:
 
 ```bash
 export COPY=secondary
@@ -655,15 +650,13 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" wait "job/$JOB" --for=condition=compl
 kubectl --context "$KUBE_CONTEXT" -n "$NS" logs "job/$JOB"
 ```
 
-Each run copies available history, skips native matching copies and never mirrors source deletions. Do not configure overlapping copies of the same source/destination pair or copy back to the same repository. Jobs use local source access, native source-read/destination-append locks, no retry/unlock and a configurable one-hour deadline. A generation change cancels old work; do not rotate mounted credentials during required work.
+Copy jobs read the local source, lock source and destination natively, skip matching copies and never mirror deletions. The example deadline is one hour; jobs have no retry or unlock step. Do not overlap copies of the same pair or copy back to the same repository. A generation change cancels old work; do not rotate mounted credentials during required copies.
 
-Require secondary full-data integrity checking and a restore of the selected point, not just Job success. Monitor the newest usable secondary point's original capture time, failed/overdue copies and capacity through an alert path outside the covered failure. Only complete, verified secondary history protects against primary loss. A successful no-op copy does not prove recent capture. Primary retention must cover the accepted replication outage; independently deleted secondary points may be copied again while still present at primary.
+After Job success, use the secondary's [maintenance procedure](#native-maintenance) for a full-data check, then [restore the selected point](#recover-from-the-secondary) through HTTPS. A no-op copy does not prove recent capture. Monitor the newest usable secondary point's original capture time, failed or overdue jobs, and capacity through alerts outside the covered failure domain. Primary retention must cover the accepted copy outage. Deleting a secondary point does not prevent the next copy from adding it back while it remains at the primary.
 
 ## Recover from the secondary
 
-Consumers can recover directly from the surviving endpoint without rebuilding primary. Supply its reader/key/CA and select its full destination snapshot ID. Copy preserves tree and originating original metadata, not necessarily snapshot IDs; original can refer to an earlier copy source.
-
-Run the following on the selected recovery host with the native Restic client and its independently supplied reader files. The paths are on that host, not implicitly on the operator's laptop. Ordinary application reconstruction remains owned by its package.
+Restore files directly from the surviving endpoint; no primary is required. On the recovery host, select the secondary URL, protected directory with its `username`, `restPassword`, `password` and `ca.crt`, and restore path. Use the secondary's full snapshot ID: copy preserves tree and originating `original` metadata, but IDs can differ, and `original` can refer to an earlier source.
 
 ```bash
 export SECONDARY_URL=rest:https://secondary.example.org/records/
@@ -692,15 +685,17 @@ export FULL_SNAPSHOT_ID=REPLACE_WITH_SELECTED_64_CHARACTER_ID
 )
 ```
 
-For application recovery, use the consumer's reconstruction procedure and verify its data/identity. A native file restore alone is not application acceptance. The presentation command snapshots --json can omit unreadable objects with a warning; use strict list/cat inventory when diagnosing damaged history.
+Check restored contents against what you selected. Use strict `list`/`cat` when diagnosing damaged history; `snapshots --json` can omit unreadable objects with a warning. For an application, follow its own reconstruction procedure and verify data and identity. File restore alone is not application acceptance.
 
 ## Replace an endpoint on fresh storage
 
-Starting condition: independently retained configuration, original primary credentials and a verified usable secondary for every declared repository. Supply a target cluster, fresh namespace/claim and capacity. Authorize interruption, accepted loss, final-write handling and retirement first. A second namespace on the same host is not provider-loss protection. Acquire the target package before interrupting the source; use its supported native transition, not an assumed downgrade path.
+Start with independently retained configuration and primary credentials, a verified secondary for each declared repository and a target cluster with capacity for a fresh namespace and claim. A second namespace on the same host is not provider-loss protection. Authorize interruption, accepted data loss, final-write handling and retirement before proceeding.
 
-For a reachable source, [prepare its chart-backed operations](#prepare-chart-backed-operations), stop consumer publication and finish/verify final secondary copies before the endpoint stop. Preserve logs and confirm current-generation drainage. For a lost source, reconstruct from independently retained inputs without contacting it. The operator owns source isolation, production activation and handling a returning source, including disaster recovery, under the contract's [responsibility boundaries](https://github.com/bartlapp/bartl-app/blob/main/docs/application-contract.md#responsibility-boundaries) and [service authority and promotion](https://github.com/bartlapp/bartl-app/blob/main/docs/application-contract.md#service-authority-and-promotion). Unreachability and DNS changes do not isolate a source. If isolation is unresolved, keep production activation blocked; the target package neither discovers nor retires the predecessor nor proves its exclusion.
+The operator owns [source isolation, activation and any returning source](https://github.com/bartlapp/bartl-app/blob/main/docs/application-contract.md#service-authority-and-promotion) under the [responsibility boundaries](https://github.com/bartlapp/bartl-app/blob/main/docs/application-contract.md#responsibility-boundaries). The package does not discover, contact or retire a predecessor. DNS changes and unreachability do not establish isolation; withhold production activation if isolation is unresolved.
 
-For a new replacement target, resolve latest stable once while the source remains selected, check its supported input history and retain that target for the whole operation. Reuse a matching package entry; select an unused key only for a different artifact:
+For a reachable source, [prepare its chart-backed operations](#prepare-chart-backed-operations). For a lost source, use the [retained installation root](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#working-files-and-context) with `WORK_DIR` and `VALUES` loaded; do not connect to its cluster.
+
+Resolve latest stable before interrupting a reachable source. Check the target release supports the retained history; do not assume a downgrade works. Retain the selected artifact for this operation. Reuse an exact package match or choose an unused key:
 
 ```bash
 export TARGET_PACKAGE=restic-replacement
@@ -730,7 +725,7 @@ if [ -n "$MATCHING_PACKAGE" ]; then TARGET_PACKAGE="$MATCHING_PACKAGE"; fi
 
 ### Retire the reachable source
 
-For a lost or already retired source, skip these source commands and use independent isolation controls. For a reachable source, verify required final copies first; stopping ends active copies.
+If reachable, stop consumer publication, finish and verify required final copies, confirm [maintenance has ended](#maintenance-completion-and-interruption) and preserve logs before stopping the endpoint. For an already configured copy, use only the last four commands in the [replication block](#scheduled-replication) with its retained `COPY` name. Exclude other intent writers. For a lost or already retired source, skip the block below and use independent isolation controls.
 
 ```bash
 export SOURCE_DEPLOYMENT="$DEPLOYMENT"
@@ -751,20 +746,20 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get pods,jobs,cronjobs
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get pvc -o json > "$SOURCE_DIR/source-pvc.json"
 ```
 
-Require the source route absent and all endpoint/lifecycle/copy processes gone before target activation; prevent automation from restarting them. Keep the source claim intact. For a lost source, enter the retained installation root and select the source key and independently recovered local input directory explicitly:
+For a reachable source, confirm its route is absent and endpoint, lifecycle and copy processes have ended. Keep the claim intact and prevent automation from restarting it.
+
+If you skipped the reachable-source block, select the retained source key and directory from independent custody:
 
 ```bash
 export SOURCE_DEPLOYMENT=restic
 export SOURCE_DIR="$WORK_DIR/clusters/cluster-1/applications/restic"
 ```
 
-Its `protected/` files must already be restored from independent custody. No source API connection is needed. These assignments select the retained local inputs in place of the reachable-source block; they do not establish source isolation.
+Restore that directory's `protected/` files before continuing. These local inputs do not establish source isolation.
 
 ### Prepare the target
 
-Choose the target and independently recovered secondary reader directory. Under `SECONDARY_INPUTS`, each local repository name selects a directory containing the surviving endpoint's `username`, `restPassword`, `password` and `ca.crt`.
-
-Before creating the target, inspect the retained repository and replication destinations:
+Choose the target placement and a `SECONDARY_INPUTS` directory containing a subdirectory per local repository, each with the surviving endpoint's `username`, `restPassword`, `password` and `ca.crt`. Inspect the retained repository and copy destinations:
 
 ```bash
 INSTANCE=$(yq -er '.deployments[strenv(SOURCE_DEPLOYMENT)].instance' "$VALUES")
@@ -772,7 +767,7 @@ export INSTANCE
 yq '.services[strenv(INSTANCE)] | pick(["repositories", "replication"])' "$VALUES"
 ```
 
-For every repository, keep its existing `recovery` binding if it already identifies the selected surviving history and reader Secret. For a missing binding or an intentionally changed source, select the actual destination below. Read host and repository from the retained replication destination or the surviving endpoint's supplied inventory; do not derive the remote repository name from the local name. Repeat only for repositories whose binding needs selection:
+Keep any `recovery` binding that already selects the authorized surviving repository and reader Secret. Otherwise take the host and repository from the retained copy destination or surviving endpoint inventory, not from the local name. Repeat this block only for bindings that need selection:
 
 ```bash
 export REPOSITORY=records
@@ -786,7 +781,7 @@ yq -i '(.services[strenv(INSTANCE)].repositories[] | select(.name == strenv(REPO
 }' "$VALUES"
 ```
 
-Verify reader access to each selected history through [Recover from the secondary](#recover-from-the-secondary), using that binding and its protected reader files. The target block below consumes these retained choices unchanged. Keep replication configuration unchanged until this replacement finishes.
+[Verify reader access and recover a point](#recover-from-the-secondary) for each selected history. Keep replication settings unchanged until the block below saves them and suspends the schedules:
 
 ```bash
 {
@@ -834,7 +829,7 @@ cd "$TARGET_DIR"
 }
 ```
 
-At the next prompt, the replacement is selected. Keep `SOURCE_DIR`, `SECONDARY_INPUTS` and `CAPACITY` in this shell; do not rerun creation on a partially prepared target. The temporary replication file belongs to this replacement operation and stays in the independently retained source-input directory. A retry on another empty target reuses it rather than capturing already suspended settings. In a fresh shell, select the same `SOURCE_DIR` before restoring replication.
+At the next prompt, direnv has loaded the replacement. Keep `SOURCE_DIR`, `SECONDARY_INPUTS` and `CAPACITY` in the shell. Preserve `replication-before-replacement.yaml` under `SOURCE_DIR` across shells, workstations and retries; a retry on another empty target must restore the original settings, not the suspended ones. Render target connections, create storage and prepare credential copies:
 
 ```bash
 helm template "$RELEASE" "$CHART" -n "$NS" -f "$VALUES" \
@@ -881,7 +876,7 @@ done < <(yq -r '.backup.providers[strenv(INSTANCE)].repositories | keys | .[]' "
 
 ### Retarget retained input destinations
 
-Replacement authorizes moving this instance's repository working inputs to the selected target deployment. After copying the retained bytes above, update only existing file destinations below; preserve their encrypted entries, owners and additional consumers. Standalone operation without protected-input bindings skips them. This makes later retrieval and transport rotation select the replacement rather than the retired source:
+After copying the inputs, rebind only existing file destinations so retrieval and rotation use the target. Preserve encrypted entries, owners and other consumers. Skip this step if you have no protected-input bindings:
 
 ```bash
 (
@@ -903,15 +898,13 @@ Replacement authorizes moving this instance's repository working inputs to the s
 )
 ```
 
-Run the shared [installation validator](https://github.com/bartlapp/bartl-app#validate-an-installation-record) before using the rebound inputs. Destination rebinding neither rotates nor regenerates credentials.
+Run the [installation validator](https://github.com/bartlapp/bartl-app#validate-an-installation-record). The target uses the original repository encryption and transport credentials. [Rebuild the password file](#reconstruct-endpoint-authentication), then use the second block of [Create runtime credential copies](#create-runtime-credential-copies) to create only the authentication Secret.
 
-The target retains each original encryption key and repository-scoped transport credential; none is regenerated. Run [Reconstruct endpoint authentication](#reconstruct-endpoint-authentication), then create only the authentication Secret using the second block in [Create runtime credential copies](#create-runtime-credential-copies). Recovery Secrets use the selected surviving endpoint's credentials. Restore replication destination Secrets before enabling schedules.
+Compare the target PVC UID and backing PV with the retained source identities to confirm independent storage. Do not copy ownership annotations, failure markers or the source namespace's certificate Secret.
 
-Compare target PVC UID/backing PV against retained source identities: storage must be independent. Do not copy ownership annotations, failed-state markers or the source namespace's certificate Secret.
+[Prepare the endpoint certificate](#prepare-the-endpoint-certificate) in the target context and namespace using its rendered Secret name and the unchanged hostname. Keep the certificate owner and CA unless an authorized change selects otherwise. Require a valid target certificate and its Secret before installation.
 
-Prepare the target TLS Secret through [Prepare the endpoint certificate](#prepare-the-endpoint-certificate), using the target namespace, context, rendered Secret name and unchanged hostname. Retain the selected certificate owner and CA unless an authorized change selects otherwise; wait for its ready target certificate and Secret before installation.
-
-For the following production-hostname routing and enabled-target-route sequence, the operator must first confirm source isolation; the package's reconstruction itself does not require predecessor access or exclusion proof. Point the authorized hostname to the target ingress, inspecting the existing RRset before changing it:
+Confirm source isolation before using this production route sequence; isolated reconstruction itself does not depend on proof of exclusion. Inspect the existing RRset before pointing the hostname at the target ingress:
 
 ```bash
 kubectl --context "$KUBE_CONTEXT" -n kube-system get service traefik -o wide
@@ -922,13 +915,13 @@ dig @1.1.1.1 +short "$RESTIC_HOST" A
 dig @8.8.8.8 +short "$RESTIC_HOST" A
 ```
 
-Require authoritative/public DNS and no conflicting AAAA before HTTPS acceptance. Keep consumer publication stopped until acceptance. The target route is enabled for TLS and repository acceptance, not certificate issuance; the controller withholds repository serving until native reconstruction succeeds.
+For hosting.de, use Base's [Change a service address](https://github.com/bartlapp/base-k3s/blob/main/README.md#change-a-service-address) when the independently retained source assignment is available. Set `DNS_HOST="$RESTIC_HOST"`, `DNS_IPV4="$INGRESS_IPV4"` and `DNS_SOURCE_IPV4` to that source IPv4 address, and preserve record ID and TTL. Require authoritative and public answers for the target, with no conflicting AAAA, before HTTPS acceptance.
 
-For hosting.de, when an independently retained source assignment is already available, set `DNS_HOST="$RESTIC_HOST"`, `DNS_IPV4="$INGRESS_IPV4"` and `DNS_SOURCE_IPV4` to that assignment, then follow Base's [Change a service address](https://github.com/bartlapp/base-k3s/blob/main/README.md#change-a-service-address). Preserve record ID/TTL and complete its publication/client-route verification before returning here.
+Keep consumer publication stopped. The route enables acceptance, not certificate issuance; the controller withholds repository serving until reconstruction succeeds.
 
 ### Reconstruct and accept
 
-Run [Create application intent](#create-application-intent) for this selected target with `INITIAL_RUNNING=true`. This is new target intent, independent of the source's stop. Then install static configuration and verify reconstruction:
+[Create new target intent](#create-application-intent) with `INITIAL_RUNNING=true`, independent of the source's stop, then install:
 
 ```bash
 helm install "$RELEASE" "$CHART" --server-side=false --kube-context "$KUBE_CONTEXT" -n "$NS" -f "$VALUES" \
@@ -943,9 +936,9 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get resticapplication/backup-restic -
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get pvc -o json > "$INSTALL_DIR/target-pvc.json"
 ```
 
-The worker copies chunker parameters and history, checks all destination data and verifies snapshot correspondence. Inspect the result against the authorized secondary inventory, restore an older point and compare contents, then perform a new backup/recovery round-trip with the target's append-only credential. Confirm denial of destructive backup-content requests. A confirmed empty secondary permits initialization: Ready alone does not prove recovery of expected history.
+The worker checks all reconstructed data and snapshot correspondence. Compare it with the authorized secondary inventory, restore an older point and compare bytes, then [verify a new backup and restore](#verify-repository-access-from-a-client) using the target account. Confirm that this account cannot delete or overwrite backup contents. A confirmed empty secondary can yield a Ready but empty target; verify the expected history rather than relying on Ready alone.
 
-After acceptance, restore the independently retained destination credential Secrets from their named custody paths. Restore the exact previous replication configuration, including intentionally suspended copies and omitted defaults, then apply it to the replacement:
+After acceptance, create the replication destination Secrets from their named custody paths. Restore the exact previous schedule settings, including intentional suspensions and omitted defaults:
 
 ```bash
 export REPLICATION_BEFORE="$SOURCE_DIR/replication-before-replacement.yaml"
@@ -966,15 +959,15 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get resticapplication/backup-restic -
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get cronjobs
 ```
 
-Verify restored schedules and suspension settings, then remove the temporary file with `rm "$REPLICATION_BEFORE"` and resume consumer publication. Retain the file across shell/workstation changes until restoration succeeds. Source stop intent remains unchanged. If the target may have accepted new writes, establish authoritative history before any source return.
+Verify schedules and suspension settings before removing the temporary file with `rm "$REPLICATION_BEFORE"` and resuming consumer publication. Leave the source stopped. If the target may have accepted new writes, establish authoritative history before any source return.
 
-Failed work remains visible and stopped. Inspect the native logs; a lost acknowledgement or failed observation is not evidence of damaged repository data. After correcting the cause, explicit stop followed by start permits fresh native observation of retained state. A persisted reconstruction marker still refuses incomplete initialization/copy: preserve diagnostics and retry reconstruction on another empty target rather than clearing it. Native backend retries can run for 15 minutes per operation; client timeout does not cancel them.
+If work fails, inspect native logs. A lost acknowledgement or failed observation does not establish data damage. After correcting the cause, stop then start to reobserve retained state. If a reconstruction marker remains, preserve diagnostics and retry on another empty target; do not clear the marker. Native backend retries can run for 15 minutes per operation; client timeout does not cancel them.
 
 ## Supported uninstall
 
-Starting condition: [retained context loaded](#load-retained-context), retained configuration/credentials/history, authorized removal and no concurrent intent writer. Chart acquisition is not required. First confirm [operator-owned maintenance has ended](#maintenance-completion-and-interruption). Read the retained claim identity from the installation record or live CR before deleting it. Stop consumer publication and finish required replication before draining the endpoint. Export required logs first. Delete the application while its controller is alive, then uninstall Helm:
+[Load retained context](#load-retained-context); no chart is needed. Confirm authorized removal, retained configuration, credentials and history, and no competing intent writer. Close consumer publication, finish required replication, [confirm maintenance has ended](#maintenance-completion-and-interruption) and save needed logs. Keep the controller running through application deletion.
 
-**Permanent retirement only:** before deleting the installed resources, capture the route's actual hostname/TLS binding below. This works without a local `restic-connections.yaml` and does not render shared settings that may already describe a replacement. For retained-state reinstall, skip this capture and the permanent certificate/DNS cleanup; retain names, certificate and Secret.
+**Permanent retirement only:** capture the installed hostname and TLS binding before removing the route. Use live placement, not local declarations or shared settings that may already describe a replacement. For [retained-state reinstall](#reinstall-retained-state), skip this capture and retain the hostname, certificate and Secret.
 
 ```bash
 REMOVAL_ROUTE=$(kubectl --context "$KUBE_CONTEXT" -n "$NS" get ingress/backup-restic -o json)
@@ -988,7 +981,7 @@ export DNS_HOST="$RESTIC_HOST"
 export KUBE_CONTEXT NS TLS_SECRET
 ```
 
-Keep these inputs through finalization and cleanup. If the route is absent (including disabled ingress) or source access is unavailable, stop this capture; use independently retained verified endpoint/TLS bindings and inspect exact provider assignments through Base's cleanup owners instead. Do not guess from shared values/current DNS, recreate a route or restart a retired source. Missing identity/ownership blocks cleanup; unavailable source access does not authorize the live uninstall below.
+Keep these inputs through cleanup. If the route is absent or access is unavailable, use independently retained, verified bindings and inspect the exact provider assignments. Do not guess from shared values or current DNS, recreate a route or start a retired source. Missing identity or ownership blocks cleanup. Run the live uninstall below only if source access is available:
 
 ```bash
 CLAIM=$(kubectl --context "$KUBE_CONTEXT" -n "$NS" get resticapplication/backup-restic -o jsonpath='{.spec.existingClaim}')
@@ -1001,7 +994,7 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get resticapplication/backup-restic -
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get pods,jobs,cronjobs
 ```
 
-Require no executing endpoint/lifecycle/copy Pods. An unavailable API or incomplete drain is not permission to remove the controller. Once confirmed:
+Require no executing endpoint, lifecycle or copy Pods before removing the application and controller:
 
 ```bash
 kubectl --context "$KUBE_CONTEXT" -n "$NS" delete resticapplication/backup-restic --wait=true --timeout=3m
@@ -1010,15 +1003,17 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get pvc "$CLAIM"
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get secrets
 ```
 
-Finalization releases only this application's claim binding after confirmed drainage. Ordinary stop retains ownership. PVC, data, Secrets and shared CRD survive supported uninstall; an incomplete reconstruction marker remains on disk and still blocks startup. A timeout requires inspection, not finalizer removal.
+Finalization releases only this application's claim binding after drainage; ordinary stop retains it. The PVC, data, Secrets and shared CRD survive. A reconstruction marker stays on disk and still blocks startup. If finalization times out, inspect it; do not remove the finalizer.
 
-For permanent retirement, use the installed-placement inputs captured before uninstall above, or independently retained verified bindings for an already absent source. Missing inputs block namespace/cluster disposal; do not reconstruct them from replacement settings. Skip this cleanup for retained-state reinstall.
+### Clean up after permanent retirement
 
-Follow Base's [application certificate removal](https://github.com/bartlapp/base-k3s/blob/main/docs/k3s.md#remove-application-certificate), keeping issuer/controller/webhook/keys available through challenge cleanup. Then follow [Remove unused service DNS assignments](https://github.com/bartlapp/base-k3s/blob/main/README.md#remove-unused-service-dns-assignments) for `RESTIC_HOST`. Retain certificates and names used by a replacement or retained-state reinstall; remove only inspected exclusively owned DNS values and verify provider plus authoritative/public absence. Namespace/data destruction still needs its separate disposition decision.
+Use the captured or independently verified hostname and TLS binding. If those inputs are missing, do not dispose of the namespace or cluster. Follow Base's [certificate removal](https://github.com/bartlapp/base-k3s/blob/main/docs/k3s.md#remove-application-certificate), keeping issuer, controller, webhook and keys available through challenge cleanup. Then [remove unused DNS assignments](https://github.com/bartlapp/base-k3s/blob/main/README.md#remove-unused-service-dns-assignments) for `RESTIC_HOST`. Keep certificates and names used by a replacement. Remove only inspected, exclusively owned DNS values and verify provider and authoritative/public absence.
+
+Dispose of data or infrastructure only under separate authorization. Namespace deletion removes retained PVCs and Secrets and may destroy storage. Never delete the shared CRD as application cleanup. [Cluster removal](https://github.com/bartlapp/base-k3s/blob/main/README.md#remove-the-selected-cluster) destroys node-local data.
 
 ### Reinstall retained state
 
-Only after successful finalization/uninstall, with the same intact claim/configuration/Secrets and no failed markers or competing owner. First [prepare chart-backed operations](#prepare-chart-backed-operations) for this deployment; do not run **Inspect an installed endpoint**, since its application resource has deliberately been removed. Confirm that the retained TLS Secret still contains a valid certificate for the declared hostname; renew it through its external owner before reinstalling if necessary. Run [Create application intent](#create-application-intent) with explicitly selected `INITIAL_RUNNING=true` for this new CR, then reinstall:
+After successful finalization and uninstall, reuse the intact claim, configuration and Secrets. Require no failed-state marker or competing owner. [Prepare chart-backed operations](#prepare-chart-backed-operations) without inspecting the deliberately removed CR. Verify the retained TLS Secret still covers the hostname with a valid certificate; renew through its external owner if needed. [Create new intent](#create-application-intent) with `INITIAL_RUNNING=true`, then reinstall:
 
 ```bash
 helm install "$RELEASE" "$CHART" --server-side=false --kube-context "$KUBE_CONTEXT" -n "$NS" -f "$VALUES" \
@@ -1029,13 +1024,13 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get resticapplication/backup-restic -
     any(.status.conditions[]; .type == "Ready" and .status == "True" and .observedGeneration == $g)'
 ```
 
-Require unchanged repository identity/history, an old-point restore and a new backup. Do not recreate credentials or storage. Namespace deletion is a separate destructive decision: it deletes retained PVCs/Secrets and may destroy their storage. Never delete the shared CRD as application cleanup. Remove only authorized DNS/infrastructure after data disposition; [Remove the selected cluster](https://github.com/bartlapp/base-k3s/blob/main/README.md#remove-the-selected-cluster) is separate and destroys node-local data.
+Require unchanged repository identity and history, an older-point restore and a new backup. Do not recreate credentials or storage.
 
 ## Native maintenance
 
-Starting conditions: the selected cluster-administrator context, authorized retention/deletion, the repository's existing encryption key and enough RAM, temporary disk and repository repack headroom. Cluster RBAC and storage access protect this path; application credentials grant neither. Stop conflicting publication, finish required replication, then [stop the endpoint](#stop-and-start) and confirm drainage. Keep `spec.running=false` throughout maintenance.
+Use the selected cluster-administrator context, the repository's existing encryption key and enough RAM, temporary disk and repack space. Deletion requires explicit retention authority. This path uses RBAC and direct storage access; the consumer's HTTP account cannot do it.
 
-On the workstation, select the repository and derive its storage binding from the retained declaration:
+Stop conflicting publications and finish required replication, then [stop the endpoint](#stop-and-start) and confirm drainage. Keep `spec.running=false` throughout. On the workstation, [prepare the declarations](#prepare-chart-backed-operations), select the repository and derive its storage binding:
 
 ```bash
 export REPOSITORY=records
@@ -1056,7 +1051,7 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" run "$MAINTENANCE_POD" \
   --command -- /bin/sh
 ```
 
-The new prompt is inside an attached, ad hoc maintenance shell on the repository storage. It exposes no network service and has no restart or retry owner. Only the selected key is mounted; the claim contains the endpoint's repositories, so this is administrator authority, not a consumer interface. Do not mount the claim into an application. While this Pod uses the claim, the controller reports drainage pending; it does not cancel administrator-owned work. Remove the Pod before restarting or removing the endpoint.
+The new prompt is inside an attached maintenance Pod. Only the selected key is mounted, but the claim contains all repositories; never mount it into an application. The Pod serves no network traffic and has no restart or retry owner. While it uses the claim, the controller reports drainage pending and does not cancel the work. Remove the Pod before restarting or removing the endpoint.
 
 ### Check repository integrity
 
@@ -1067,11 +1062,11 @@ restic check --read-data
 restic snapshots
 ```
 
-Require a successful full-data check. A small fixture does not establish production sizing; see [upstream memory and temporary-space guidance](https://github.com/restic/restic/blob/v0.19.1/doc/047_tuning_parameters.rst).
+Require a successful full-data check. Size memory and temporary storage for real history, not a small fixture; see the [upstream sizing guidance](https://github.com/restic/restic/blob/v0.19.1/doc/047_tuning_parameters.rst).
 
 ### Delete an authorized recovery point
 
-Select an authorized full snapshot ID from the native inventory. Primary and secondary retention are independent; source history may be copied again while it remains at the other endpoint.
+Select the authorized full snapshot ID from the native inventory. Retention is independent at each endpoint; [replication can copy deleted points back](#scheduled-replication).
 
 ```sh
 FULL_SNAPSHOT_ID=REPLACE_WITH_SELECTED_64_CHARACTER_ID
@@ -1081,38 +1076,38 @@ restic list snapshots
 restic check
 ```
 
-Require native command success, the selected ID absent, intended retained points present and a successful integrity check. Do not continue through a failed command.
+Require native command success, target ID absent, intended points retained and a successful integrity check.
 
-Append-only is not immutable storage: it does not protect against host compromise, capacity exhaustion or malicious additions. A compromised client can add forged snapshots and timestamps and cause a count-based or newest-per-period retention policy to discard legitimate points.
+Append-only is not immutable storage. It does not prevent host compromise, capacity exhaustion or malicious additions. A compromised client can add forged snapshots and timestamps so count-based or newest-per-period policies delete good points.
 
-For policy-based deletion, [upstream recommends `forget --keep-within`](https://restic.readthedocs.io/en/stable/060_forget.html#security-considerations-in-append-only-mode), with a correct administrator system clock, so all snapshots within the chosen duration survive rather than only an attacker's newer points. The protection ends outside that duration: running `--keep-within 7d` eight days after the last good point can still remove all legitimate history. Select the retention window and inspect unexpected additions or timestamps before deletion; use `--dry-run` to review policy effects. This package neither chooses retention nor schedules destructive maintenance.
+[Upstream recommends `forget --keep-within`](https://restic.readthedocs.io/en/stable/060_forget.html#security-considerations-in-append-only-mode) with a correct administrator clock. It keeps all points during the chosen window, but `--keep-within 7d` run eight days after the last good point can still delete all legitimate history. Inspect unexpected points and timestamps and preview policy effects with `--dry-run`. The package does not choose retention or schedule deletion.
 
 ### Maintenance completion and interruption
 
-After commands finish, run `exit` to leave the Pod shell. Back on the workstation, require the attached Pod to be gone:
+Run `exit` when maintenance finishes. Back on the workstation, confirm that the Pod has gone and the endpoint remains stopped:
 
 ```bash
 kubectl --context "$KUBE_CONTEXT" -n "$NS" wait "pod/$MAINTENANCE_POD" --for=delete --timeout=5m
 kubectl --context "$KUBE_CONTEXT" -n "$NS" wait resticapplication/backup-restic --for=condition=Stopped --timeout=5m
 ```
 
-Only then explicitly [start the endpoint](#stop-and-start) and resume paused publication. No maintenance work is queued for restart.
+Only then [start the endpoint](#stop-and-start) and resume paused publication. No maintenance work is queued for restart.
 
-If the terminal or API connection is lost, do not infer completion. Inspect this exact Pod, reattach with `kubectl attach -it "$MAINTENANCE_POD" --context "$KUBE_CONTEXT" -n "$NS"`, or deliberately end it using ordinary `kubectl delete pod` and confirm termination; never force-delete to claim drainage. An unreachable worker leaves execution unresolved. Keep the endpoint stopped until resolved.
+After losing the terminal or API connection, inspect the exact Pod. Reattach with `kubectl attach -it "$MAINTENANCE_POD" --context "$KUBE_CONTEXT" -n "$NS"` or deliberately end it with ordinary `kubectl delete pod` and confirm termination. Never force-delete to claim drainage. An unreachable worker leaves execution unresolved: keep the endpoint stopped.
 
-Native locks remain enabled. Only after establishing that a lock holder ended may the administrator use `restic unlock`. An interrupted `forget --prune` may already have deleted the snapshot without finishing prune. In a new attached maintenance shell, inspect `restic list snapshots`: if the authorized ID is absent, finish that cleanup with `restic prune`, then `restic check`. Repeating `forget --prune` for an absent ID does not run prune. An interrupted native prune does not roll back a completed snapshot deletion; never invoke unsafe no-space recovery automatically.
+Use `restic unlock` only after confirming the lock holder ended. After interrupted `forget --prune`, open a new maintenance shell and inspect `restic list snapshots`. If the authorized ID is already absent, run `restic prune`, then `restic check`; repeating `forget --prune` for an absent ID does not prune. Interrupted prune does not roll back deletion. Never invoke unsafe no-space recovery automatically.
 
 ## Why the remaining coordination exists
 
-Rest-server supplies HTTP authentication, private repository namespaces, append-only enforcement, credential-file reload and process termination. Traefik supplies TLS and certificate adoption. Native Restic supplies encryption, locks, copying, integrity checks and maintenance. None needs a Bartl proxy, serving wrapper, certificate watcher or maintenance controller.
+ReadWriteOnce alone does not exclude same-node writers. The PVC binding and native filesystem lock exclude conflicting lifecycle owners. A disk marker prevents serving partly initialized or copied data because native `init` and `copy` do not commit together. Repository input identity includes encryption keys, not TLS or transport credentials.
 
-The package still coordinates absent-state reconstruction before exposing a repository, finite scheduled copies and whole-application stop. A single PVC binding and native filesystem lock exclude conflicting lifecycle owners; ReadWriteOnce alone does not exclude same-node writers. An on-disk transition marker prevents serving an incomplete multi-command reconstruction, which native `init` plus `copy` cannot commit atomically. Input identity binds only repository inputs and encryption keys, not TLS or transport authentication. Finite-worker admission prevents a delayed Job from starting after stop; Kubernetes owns termination after that admission. Current-generation status and confirmed workload drainage distinguish a stop request from actual completion. An explicit restart can reobserve intact state after failed control bookkeeping without erasing a reconstruction marker.
-
-Retained startup opens the repository with native `restic cat config`; it does not rescan all history or run an integrity-check ceremony. Full checking remains deliberate maintenance. Initialization/reconstruction checks its newly produced data and snapshot correspondence before serving. Observation distinguishes absent state from partial state without maintaining a parallel repository schema.
+Retained startup uses `restic cat config`, not a full scan; use [native maintenance](#native-maintenance) for integrity checks. Worker admission prevents delayed Jobs from starting after stop; Kubernetes terminates admitted workloads. Check current-generation status and workload drainage rather than assuming a stop request ended execution.
 
 ## Helm inputs and connections
 
-[interface.schema.json](chart/interface.schema.json) defines static fields; [defaults.yaml](chart/defaults.yaml) supplies static defaults. Selecting `deployment` reads `deployments.<deployment>` and `packages.<package>`, checks the Helm target and chart version, then applies only `operations.deployments.<deployment>.ingressEnabled` over the selected service. Omission restores static defaults/derivation, maps merge by key, lists replace, and explicit false remains effective. Unknown selected-service fields fail; unrelated services/resources remain untouched. `running` and `replicas` are rejected in selected service values and deployment operation overrides. Restic supports one endpoint, not replica/database topology: only CR `spec.running` controls its runtime, defaulting true on new creation. Helm omits that field. Restic needs no resolved input. Without a deployment record, `instance` selects the service directly and its `release` can assert the chart version.
+See [the schema](chart/interface.schema.json) and [defaults](chart/defaults.yaml) for static configuration. `deployment` selects the placement and package, checks the Helm target and version, and applies only the `ingressEnabled` deployment override. Omit a field to restore its default or derivation; maps merge by key, lists replace and explicit `false` stays false. Unknown selected-service fields fail; unrelated entries are untouched.
+
+Restic needs no `resolved` input. Without a deployment record, use direct `instance` selection; the service's optional `release` checks the chart version. `running` and `replicas` are invalid service fields and deployment overrides. The chart supports one endpoint; only CR `spec.running` sets runtime intent. It defaults to true on CR creation and Helm omits it.
 
 | Input under services.<instance>      | Default or purpose                                                                     |
 | ------------------------------------ | -------------------------------------------------------------------------------------- |
@@ -1135,29 +1130,29 @@ TLS_SECRET=$(yq -er '.credentials.bindings[strenv(INSTANCE)].tls.secretName' "$I
 CLAIM=$(yq -er '.storage.claims[strenv(INSTANCE)].repository.claimName' "$INSTALL_DIR/restic-connections.yaml")
 ```
 
-Declarations expose the HTTPS hostname, repository URL, native username, shared authentication Secret, separate encryption-key Secret and maintenance claim/path. Recovery and replication credentials use username/restPassword/password/ca.crt. No declaration creates credentials, history or application captures. TLS remains an ingress input, absent from the application CR and controller's Secret permissions. Related interface work: [bartl-app#7](https://github.com/bartlapp/bartl-app/issues/7).
+The offline output names the hostname, URL, native username, shared authentication Secret, encryption Secrets and maintenance claim/path. It creates no resources, credentials or backups. TLS belongs to ingress, outside the application CR and the controller's Secret permissions. Related interface work: [bartl-app#7](https://github.com/bartlapp/bartl-app/issues/7).
 
 ## Qualification and maintenance
 
-The [release records](https://github.com/bartlapp/bartl-restic/releases) own exact artifact/procedure identities, exercised behavior, evidence reuse and consequential limits. Use the record matching the selected package; historical evidence does not qualify changed paths.
+Use the [release record](https://github.com/bartlapp/bartl-restic/releases) matching the selected chart for artifact and procedure identities, exercised behavior, reused evidence and limits.
 
 ### Qualification and test output
 
 Use `go test ./...` and `node tests/chart.mjs` offline. Native Restic 0.19.1 on PATH enables `TestIdleLifecycleAddsFirstNativeRepository`; otherwise that integration case skips. Run native integration only in the authorized lab.
 
-For manual qualification of a retained candidate archive before publication, supply its absolute path as `BARTL_RESTIC_CHART` and compare its SHA-256 with the independently retained checksum:
+To qualify a retained candidate, set `BARTL_RESTIC_CHART` to its absolute archive path and compare SHA-256 with the independently retained checksum:
 
 ```bash
 openssl dgst -sha256 "$BARTL_RESTIC_CHART"
 ```
 
-Stop on mismatch. At **Prerequisites and release**, replace only the `helm pull` command with:
+Stop on mismatch. In [Prerequisites and release](#prerequisites-and-release), replace only the `helm pull` line:
 
 ```bash
 tar -xzf "$BARTL_RESTIC_CHART" -C "$CHART_STAGE"
 ```
 
-Keep version detection and both interface guards unchanged. Continue at **Configure a new endpoint** with the selected qualification identity and isolated TLS inputs. This exercises the ordinary operator interface with exact candidate bytes, not the public download path. Keep this distinction in the release record; verify public acquisition separately after publication.
+Keep version detection and both interface guards. Continue at [Configure a new endpoint](#configure-a-new-endpoint) with the lab identity and isolated TLS. Record candidate use separately from verification of public acquisition after publication.
 
 For replacement qualification with the same retained archive, run the target-acquisition block with its `helm pull` command replaced by:
 
@@ -1165,11 +1160,11 @@ For replacement qualification with the same retained archive, run the target-acq
 tar -xzf "$BARTL_RESTIC_CHART" -C "$TARGET_STAGE"
 ```
 
-Keep version detection, both interface guards and package-entry selection unchanged. This is candidate acquisition, not a different replacement procedure.
+Keep version detection, both interface guards and package-entry selection unchanged.
 
-Live checks run on an explicitly authorized disposable Hetzner Linux host, not the workstation. Follow this README first to install the exact candidate with synthetic `alpha` and `beta` repositories, distinct keys, a real ingress hostname and independently issued TLS. Use Let's Encrypt staging with test-client-only trust. Provisioning, DNS, budget and final infrastructure disposal remain with the lab owner.
+For live checks, install the exact candidate with synthetic `alpha` and `beta` repositories, distinct keys and a real ingress hostname on an explicitly authorized disposable Hetzner host. For the renewal exercise, use automated Let's Encrypt staging issuance, a cert-manager Certificate named like the TLS Secret and test-client-only trust. Provisioning, DNS, budget and disposal stay with the lab owner.
 
-Run on the disposable K3s node with root access to its CRI socket, Node.js, kubectl, Helm, yq, OpenSSL and cmctl. The restart exercise uses the bundled `crictl` to stop the exact observed rest-server container; signalling PID 1 from inside its own namespace does not establish a process failure. Supply the already selected installation inputs:
+Run on the disposable K3s node with root access to the CRI socket, Node.js, kubectl, Helm, yq, OpenSSL and cmctl. The restart exercise uses bundled `crictl` to stop the observed rest-server container; signalling PID 1 from inside its namespace is not the same test. Supply the selected installation inputs:
 
 ```bash
 export BARTL_RESTIC_LAB=hetzner BARTL_RESTIC_DISPOSABLE=yes
@@ -1186,23 +1181,23 @@ export CLIENT_CA_BUNDLE="$INSTALL_DIR/protected/ca.crt"
 node --test tests/native-lab.mjs
 ```
 
-The runner checks native authentication, isolation, append-only contents, locks, backup/recovery, backend access, actual certificate adoption during transfer, intentional stop, native termination, process restart during denied API observation, protected filesystem maintenance and retained-state reinstall. It uses only named probe resources and stdout, with no qualification ledger. Certificate renewal requires a cert-manager Certificate named like the TLS Secret; independently supplied TLS is also supported by the product, but use automated issuance for this renewal exercise. The installed image must match the candidate; substituting an old image does not qualify changed executable code.
+The runner checks authentication, isolation, append-only contents, locks, backup/recovery, backend access, served certificate renewal during transfer, intentional stop, native termination, restart during API observation loss, storage maintenance and retained-state reinstall. It uses named probes and stdout only. Require the candidate's actual runtime image; an older image cannot qualify changed code.
 
-To repeat only the affected phase after a fixture correction, use Node's native selection, for example `node --test --test-name-pattern='observation and native maintenance' tests/native-lab.mjs`. Each invocation creates a distinct synthetic recovery point; it does not select an earlier run's fixture by a shared tag. Start with the endpoint Ready, and retain prior passing results only for unchanged product bytes and behavior.
+After correcting a fixture, repeat only the affected phase on a Ready endpoint, for example `node --test --test-name-pattern='observation and native maintenance' tests/native-lab.mjs`. Each run creates a distinct synthetic point. Reuse results only for unchanged product bytes and behavior.
 
-The endpoint is left stopped. For replication, explicitly start it, prepare a separate secondary through the ordinary recovery/replication recipes, and leave the selected copy schedule suspended while testing. Supply `BARTL_RESTIC_SECONDARY_NAMESPACE`, `BARTL_RESTIC_SECONDARY_APPLICATION`, `BARTL_RESTIC_SECONDARY_HOST` and `BARTL_RESTIC_SECONDARY_INPUTS` for that installation and `BARTL_RESTIC_COPY` from the primary declaration:
+The runner leaves the endpoint stopped. For replication, [start it](#stop-and-start) and [prepare a separate secondary](#scheduled-replication). Set `suspend: true` for the selected test schedule. Supply `BARTL_RESTIC_SECONDARY_NAMESPACE`, `BARTL_RESTIC_SECONDARY_APPLICATION`, `BARTL_RESTIC_SECONDARY_HOST` and `BARTL_RESTIC_SECONDARY_INPUTS` for that installation and `BARTL_RESTIC_COPY` from the primary declaration:
 
 ```bash
 node tests/replication.mjs
 ```
 
-This checks native copying with independent encryption keys, idempotence, truthful authentication failure and byte-correct secondary recovery with primary stopped. It does not claim host/provider independence from a single-node lab. Controller/native unit regressions retain ownership, stale-worker, incomplete-transition and observation-loss cases without re-running historical lifecycle matrices. The former proxy-specific runners are superseded by these ingress-based checks.
+This checks copying with independent keys, idempotence, authentication failure and byte-correct secondary recovery after primary stop. A single-node lab does not establish host or provider independence. Unit regressions cover ownership, stale workers, incomplete transitions and observation loss.
 
-Probe resources are removed, but endpoint installations and their synthetic histories remain for the README's finalization and authorized data disposal. On any failure, inspect native results and live resources before continuing. Finish the owning package's removal procedure, remove run-owned DNS and infrastructure, and remove temporary credentials/tools. Preserve only explicitly selected candidate artifacts and source versions.
+Probe resources are removed, but the installations and synthetic history remain. Inspect failed native results and live resources before continuing. Use the owning package's removal procedure and authorized data disposal, then remove lab DNS, infrastructure, temporary credentials and tools. Keep only the selected artifacts and source versions.
 
 ## Release maintenance
 
-Publish immutable public OCI packages under `ghcr.io/bartlapp`, independently of private source access. Never overwrite released versions or silently change visibility/team access.
+Publish immutable OCI packages under `ghcr.io/bartlapp` independently of private source access. Never overwrite releases or silently change visibility or team access.
 
 1. Inspect live repository policy/access and package authority before authorized remote writes. Publication needs `write:packages`; new public package visibility requires explicit approval and an administrator.
 2. Commit release changes separately. When executable code changes, build on an authorized Hetzner host with `Dockerfile`, `--platform linux/amd64`, `--provenance=false`, `--build-arg VERSION=VERSION` and `--build-arg REVISION=FULL_SOURCE_SHA`. Retain source and OCI archives outside Git.
