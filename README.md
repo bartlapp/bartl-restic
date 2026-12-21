@@ -898,7 +898,7 @@ After copying the inputs, rebind only existing file destinations so retrieval an
 )
 ```
 
-Run the [installation validator](https://github.com/bartlapp/bartl-app#validate-an-installation-record). The target uses the original repository encryption and transport credentials. [Rebuild the password file](#reconstruct-endpoint-authentication), then use the second block of [Create runtime credential copies](#create-runtime-credential-copies) to create only the authentication Secret.
+Run the [installation validator](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#check-changes-to-installationyaml). The target uses the original repository encryption and transport credentials. [Rebuild the password file](#reconstruct-endpoint-authentication), then use the second block of [Create runtime credential copies](#create-runtime-credential-copies) to create only the authentication Secret.
 
 Compare the target PVC UID and backing PV with the retained source identities to confirm independent storage. Do not copy ownership annotations, failure markers or the source namespace's certificate Secret.
 
