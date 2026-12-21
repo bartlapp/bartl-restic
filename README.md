@@ -350,7 +350,7 @@ curl --silent --show-error -o /dev/null -w '%{http_code}\n' "https://$RESTIC_HOS
 
 ### Verify repository access from a client
 
-Verify backup, restore and byte equality over public HTTPS, not through the volume. This checks the repository, not application-consistent capture. The [reference qualification](https://github.com/bartlapp/bartl-app/blob/main/records/reference-installation/verification.md#verify-a-repository) uses the prepared workstation as the client.
+Verify backup, restore and byte equality over public HTTPS, not through the volume. This checks the repository, not application-consistent capture. The [integration test](https://github.com/bartlapp/bartl-app/blob/main/tests/integration/verification.md#verify-a-repository) uses the prepared workstation as the client.
 
 Put this repository's `username`, `restPassword`, `password` and `ca.crt` in a protected directory on the selected client. Use the declared URL and the absolute client path; keep these variables if the calling procedure already set them:
 
@@ -1204,7 +1204,7 @@ Publish immutable OCI packages under `ghcr.io/bartlapp` independently of private
 3. Set chart version and pin the retained image manifest digest. Stage `chart/` with root LICENSE/NOTICE, then package once. Retain the chart archive and checksum.
 4. Publish those retained bytes with digest preservation and isolated temporary credentials. Do not rebuild/repackage between qualification and publication.
 5. With empty registry credentials, acquire chart/image and verify identities. For changed runtime or deployment behavior, smoke-install on an authorized disposable Hetzner cluster: check current-generation admission, authenticated backup/restore, stop/start and actual runtime image IDs. A stable promotion may reuse a live-qualified candidate's results when runtime image digests are unchanged and archive-content/render comparisons prove that only release metadata differs. Identify the qualified candidate and reused scope explicitly; do not claim a new live run of the stable wrapper.
-6. Record artifacts, concise evidence, limits and cleanup/budget outcome in the release/integration record. Use the permitted integration workflow, preserve independently referenced evidence versions, retain raw output externally and remove disposable infrastructure.
+6. Keep exact artifacts, results, material limits and cleanup/budget outcome [with the release](https://github.com/bartlapp/bartl-app/blob/main/docs/how-to-bartlize.md#keep-the-evidence-with-the-release). Use the permitted integration workflow, preserve independently referenced evidence versions, keep raw output outside Git and remove disposable infrastructure.
 
 Original code/configuration use [Apache-2.0](LICENSE); documentation uses CC-BY-4.0 as stated in [NOTICE](NOTICE). Upstream components retain their own terms.
 
